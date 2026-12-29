@@ -124,7 +124,7 @@ class TestOverHttp:
         store, media_dir, note = env
         theirs = send_voice(store, media_dir, "P-018", note)
         codes = {pid: access.issue_code(store, KEY, pid)[0] for pid in ("P-017", "P-018")}
-        app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN])
+        app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN], clock=lambda: NOW)
         with TestClient(app, base_url=ORIGIN) as c:
             c.post("/api/login", json={"code": codes["P-017"]}, headers={"Origin": ORIGIN})
             yield c, note, store, theirs
