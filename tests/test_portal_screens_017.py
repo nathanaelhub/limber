@@ -102,3 +102,10 @@ class TestPagesCarryTheirControls:
         for el in ("upcoming", "month", "reschedule-sheet", "reschedule-note"):
             assert f'id="{el}"' in html
         assert 'src="/static/visits.js"' in html
+
+    def test_reschedule_confirmation_names_the_visit_not_the_asked_time(self, setup):
+        # Issue #110: "Request sent for <visit time>" read as if the patient had asked for that time.
+        c, *_ = setup
+        js = c.get("/static/visits.js").text
+        assert '"Request sent to move your visit on " + when(asking)' in js
+        assert '"Request sent for "' not in js
