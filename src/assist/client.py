@@ -41,10 +41,13 @@ class AnthropicClient:
 
     TIMEOUT_SECONDS = 90.0
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, workspace_id: Optional[str] = None):
         import anthropic
         self._anthropic = anthropic
-        self._sdk = anthropic.Anthropic(api_key=api_key, timeout=self.TIMEOUT_SECONDS, max_retries=2)
+        # A personal key is not scoped to a workspace; the API refuses it unless each request names one (#114).
+        headers = {"anthropic-workspace-id": workspace_id} if workspace_id else None
+        self._sdk = anthropic.Anthropic(api_key=api_key, timeout=self.TIMEOUT_SECONDS, max_retries=2,
+                                        default_headers=headers)
 
     def send(self, body: dict) -> Reply:
         a = self._anthropic
@@ -96,4 +99,4 @@ def make_client() -> Client:
     key = config.api_key()
     if key is None:
         raise AssistUnavailable("no_key")
-    return AnthropicClient(key)
+    return AnthropicClient(key, config.workspace_id())

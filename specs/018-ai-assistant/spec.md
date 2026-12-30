@@ -117,6 +117,8 @@ the nearest emergency room) and nothing else.
   through an interface that tests replace with a fake; no test makes a network call.
 - **FR-002**: The key is read from `LIMBER_ANTHROPIC_API_KEY` (in the gitignored `.env`), never from the
   shell's `ANTHROPIC_API_KEY`. No key: features hidden, preflight reports "AI assistant: off (no key)".
+  A personal key (`sk-ant-usr-…`) is not scoped to a workspace: `LIMBER_ANTHROPIC_WORKSPACE_ID`, read the
+  same way, is sent as the `anthropic-workspace-id` header (issue #114). Unset, no header is sent.
 - **FR-003**: Models: `claude-opus-5-5` for summaries and drafts (A); `claude-sonnet-5-5` for the coach
   (B), which needs a fast answer. Both with adaptive thinking; the Opus requests use server-side
   fallbacks so an overloaded primary does not fail the request.

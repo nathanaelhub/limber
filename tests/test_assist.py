@@ -90,6 +90,30 @@ class TestKey:
         monkeypatch.setenv(config.ENV_FILE_ENV, str(env))
         assert config.api_key() == "sk-test-file"
 
+    def test_no_workspace_by_default(self):
+        assert config.workspace_id() is None
+
+    def test_the_workspace_from_the_environment_and_the_env_file(self, monkeypatch, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text("LIMBER_ANTHROPIC_API_KEY=sk-test-file\nLIMBER_ANTHROPIC_WORKSPACE_ID=wrkspc_file\n")
+        monkeypatch.setenv(config.ENV_FILE_ENV, str(env))
+        assert config.workspace_id() == "wrkspc_file" and config.api_key() == "sk-test-file"
+        monkeypatch.setenv(config.WORKSPACE_ENV, " wrkspc_env ")
+        assert config.workspace_id() == "wrkspc_env"
+
+    def test_a_personal_key_sends_its_workspace(self, monkeypatch):
+        # Issue #114: a personal key (sk-ant-usr-…) is not scoped to a workspace, so the API refuses every
+        # request that does not name one in the anthropic-workspace-id header.
+        monkeypatch.setenv(config.KEY_ENV, "sk-ant-usr-test")
+        monkeypatch.setenv(config.WORKSPACE_ENV, "wrkspc_test")
+        sdk = aclient.make_client()._sdk
+        assert sdk.default_headers.get("anthropic-workspace-id") == "wrkspc_test"
+
+    def test_a_workspace_key_sends_no_workspace_header(self, monkeypatch):
+        monkeypatch.setenv(config.KEY_ENV, "sk-ant-api03-test")
+        sdk = aclient.make_client()._sdk
+        assert "anthropic-workspace-id" not in sdk.default_headers
+
     def test_the_key_never_reaches_the_status_or_the_log(self, monkeypatch, store, fake_clock):
         monkeypatch.setenv(config.KEY_ENV, "sk-secret-value")
         _week_of_records(store, fake_clock)
