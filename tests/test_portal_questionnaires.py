@@ -37,7 +37,7 @@ def store(tmp_db):
 @pytest.fixture
 def client(tmp_db, store):
     codes = {pid: access.issue_code(store, KEY, pid)[0] for pid in ("P-017", "P-018")}
-    app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN])
+    app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN], clock=lambda: NOW)
     with TestClient(app, base_url=ORIGIN) as c:
         c.post("/api/login", json={"code": codes["P-017"]}, headers={"Origin": ORIGIN})
         yield c, codes
@@ -101,9 +101,8 @@ class TestAnswering:
         assert len(store.entries("P-017", "questionnaire")) == 1
 
     def test_the_answered_time_may_be_back_dated_like_any_entry(self, client, store):
-        # The service checks the seven-day window against its own (real) clock, so the
-        # back-dated time is relative to now, not to the fixed date the store uses.
-        when = (datetime.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
+        # The service runs on the same fixed clock as the store, so the back-dated time is relative to NOW.
+        when = (NOW - timedelta(days=2)).replace(microsecond=0).isoformat()
         assert post(client[0], "/api/entries", {"kind": "questionnaire", "client_id": "q9", "recorded_at": when,
                                                "data": {"instrument": DEMO, "answers": FULL}}).status_code == 201
         assert store.entries("P-017", "questionnaire")[0].recorded_at == when
@@ -194,7 +193,7 @@ items:
         from src.portal import questionnaires as portal_q
         store.assign_instrument("P-018", "shoulder_reach", "weekly", NOW.date())
         codes = {pid: access.issue_code(store, KEY, pid)[0] for pid in ("P-018",)}
-        app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN])
+        app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[ORIGIN], clock=lambda: NOW)
         with TestClient(app, base_url=ORIGIN) as c:
             c.post("/api/login", json={"code": codes["P-018"]}, headers={"Origin": ORIGIN})
             due = c.get("/api/questionnaires").json()["due"]

@@ -239,7 +239,7 @@ class TestWhatTheInstallationSaysAboutIt:
         media = send(store, media_dir, note)
         transcribe.run_one(store, media_dir, transcriber=fake("I told them about my sore knee"))
         code = access.issue_code(store, b"k" * 32, "P-017")[0]
-        app = create_app(db_path=tmp_db, key=b"k" * 32, allowed_origins=["http://testserver"])
+        app = create_app(db_path=tmp_db, key=b"k" * 32, allowed_origins=["http://testserver"], clock=lambda: NOW)
         with TestClient(app, base_url="http://testserver") as c:
             c.post("/api/login", json={"code": code}, headers={"Origin": "http://testserver"})
             for route in ("/api/messages", "/api/media", f"/api/media?kind=voice", "/api/today", "/voice", "/messages"):
@@ -252,7 +252,7 @@ class TestWhatTheInstallationSaysAboutIt:
         from starlette.testclient import TestClient
         from interfaces.patient_portal import create_app
         monkeypatch.setenv(transcribe.MODEL_DIR_ENV, str(tmp_path / "nothing"))
-        app = create_app(db_path=tmp_db, key=b"k" * 32, allowed_origins=["http://testserver"])
+        app = create_app(db_path=tmp_db, key=b"k" * 32, allowed_origins=["http://testserver"], clock=lambda: NOW)
         with TestClient(app, base_url="http://testserver") as c:
             body = c.get("/api/health").json()
         assert body["ok"] is True and body["voice_transcripts"] is False    # optional, and not a failure
