@@ -163,7 +163,8 @@ aren't listed here: `seed_demo.py` prints them and saves them, with the sign-ins
 (git-ignored). There's one each for P-017 (knee, steady progress), P-021 (hip, pain rising) and P-023 (shoulder,
 has a red-flag message).
 
-For the AI features (an Anthropic key in `.env` as `LIMBER_ANTHROPIC_API_KEY`), use **P-021**, which has
+For the AI features (an Anthropic key in `.env` as `LIMBER_ANTHROPIC_API_KEY`; a personal `sk-ant-usr-` key also
+needs `LIMBER_ANTHROPIC_WORKSPACE_ID`), use **P-021**, which has
 summaries, drafts and the coach turned on: Inbox → Draft a reply, Patients → Weekly summary, and the patient's
 Coach page. P-023's message shows a draft withheld for a red flag. The user cases, tried by hand in this demo,
 are in [`docs/user-cases/Limber-User-Cases.pdf`](docs/user-cases/Limber-User-Cases.pdf) (updated 13 November 2026:
