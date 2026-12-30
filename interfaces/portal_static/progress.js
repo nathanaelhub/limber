@@ -2,7 +2,9 @@
 (function () {
   "use strict";
   var NS = "http://www.w3.org/2000/svg";
-  var LABEL = { clinic: "In the clinic", home: "At home" };
+  // One label per capture origin (src/ptlog/origin.py ORIGINS); an unknown one gets a neutral label, never "undefined".
+  var LABEL = { clinic: "In the clinic", browser: "From a clinic video", home: "At home", "self-reported": "Logged by you" };
+  function label(origin) { return LABEL[origin] || "Other sessions"; }
 
   function node(tag, cls, text) { var e = document.createElement(tag); if (cls) { e.className = cls; } if (text != null) { e.textContent = text; } return e; }
   function svg(tag, attrs) { var e = document.createElementNS(NS, tag); Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); }); return e; }
@@ -37,10 +39,10 @@
     d.exercises.forEach(function (e) {
       var box = node("section", "progress-exercise");
       box.appendChild(node("h2", null, e.name));
-      if (e.goal) { box.appendChild(node("p", "goal", e.goal.sentence + " · " + e.goal.percent + "% (" + LABEL[e.goal.recorded].toLowerCase() + ")")); }
+      if (e.goal) { box.appendChild(node("p", "goal", e.goal.sentence + " · " + e.goal.percent + "% (" + label(e.goal.recorded).toLowerCase() + ")")); }
       Object.keys(e.series).forEach(function (origin) {
         var points = e.series[origin], latest = points[points.length - 1];
-        box.appendChild(node("h3", null, LABEL[origin] + " · " + points.length + (points.length === 1 ? " session" : " sessions")));
+        box.appendChild(node("h3", null, label(origin) + " · " + points.length + (points.length === 1 ? " session" : " sessions")));
         box.appendChild(chart(points, e.goal && e.goal.recorded === origin ? e.goal.target_rom : null));
         var line = "Latest: " + (latest.avg_rom != null ? latest.avg_rom + "° range of motion, " : "") +
                    (latest.avg_form != null ? "form " + Math.round(latest.avg_form) + " out of 100" : "");

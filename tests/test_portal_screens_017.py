@@ -96,6 +96,18 @@ class TestPagesCarryTheirControls:
         assert re.search(r'<input[^>]*id="pick-pdf"[^>]*accept="application/pdf"', html)
         assert 'src="/static/messages.js"' in html
 
+    def test_progress_names_every_capture_origin(self, setup):
+        # Issue #116: a session from the clinic's video analysis (origin "browser") showed as "undefined", and a
+        # goal recorded from it threw before the rest of the page was drawn.
+        from src.ptlog.origin import ORIGINS
+        c, *_ = setup
+        js = c.get("/static/progress.js").text
+        labels = re.search(r"var LABEL = \{(.*?)\};", js, re.S).group(1)
+        named = set(re.findall(r'"?([a-z-]+)"?\s*:', labels))
+        assert set(ORIGINS) <= named
+        # Every lookup goes through label(), which falls back instead of returning undefined.
+        assert "function label(origin) { return LABEL[origin] ||" in js and js.count("LABEL[") == 1
+
     def test_visits_page_has_the_list_month_and_reschedule_sheet(self, setup):
         c, *_ = setup
         html = c.get("/visits").text
