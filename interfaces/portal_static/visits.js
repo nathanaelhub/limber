@@ -121,7 +121,7 @@
       .then(function (res) {
         if (res.status === 200) {
           var status = $("status");
-          status.textContent = "Request sent for " + when(asking) + ". Your therapist will change the time or reply in Messages.";
+          status.textContent = "Request sent to move your visit on " + when(asking) + ". Your therapist will change the time or reply in Messages.";
           status.hidden = false;
           $("reschedule-sheet").hidden = true;
           return load().then(function () { status.focus(); });
