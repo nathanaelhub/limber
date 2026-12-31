@@ -7,6 +7,11 @@ site (spec 007, FR-018). This script is the only place that talks to those sites
 pinned versions and refuses any file whose SHA-256 differs from the one recorded here on
 2026-09-21, when the model comparison in specs/007-online-patient-view/research.md was run.
 All assets are Apache-2.0 (TensorFlow.js, pose-detection, MoveNet SinglePose Lightning v4).
+
+    .venv/bin/python scripts/fetch_portal_assets.py --thunder
+
+also downloads MoveNet SinglePose Thunder v4 for the pose-engine benchmark (spec 022) into
+data/pose-benchmark/vendor/ (gitignored). Limber never serves it: only scripts/browser_points.py loads it.
 """
 
 from __future__ import annotations
@@ -42,11 +47,28 @@ ASSETS: Dict[str, Tuple[str, str]] = {
 }
 
 
+# MoveNet SinglePose Thunder v4 (Apache-2.0), for the benchmark only (spec 022, D1). Hashes recorded on 2026-12-30;
+# tfhub.dev and Kaggle's archive served byte-identical files that day.
+THUNDER_HUB = "https://tfhub.dev/google/tfjs-model/movenet/singlepose/thunder/4/"
+BENCH_VENDOR = REPO / "data" / "pose-benchmark" / "vendor"
+BENCH_ASSETS: Dict[str, Tuple[str, str]] = {
+    "thunder/model.json": (THUNDER_HUB + "model.json?tfjs-format=file",
+                           "957721af760b24a1abc93ce5d42caf0cb7795723ab873d3791f5f42f5cb8c7ca"),
+    "thunder/group1-shard1of3.bin": (THUNDER_HUB + "group1-shard1of3.bin?tfjs-format=file",
+                                     "58dd47fd600a4849c342ce14e2ec32102744ca3d5f7fd9e6888d284f7f922cba"),
+    "thunder/group1-shard2of3.bin": (THUNDER_HUB + "group1-shard2of3.bin?tfjs-format=file",
+                                     "08da980bc00886854f29b49b9c14528cd41626c0498c67b450de394713f1d0bc"),
+    "thunder/group1-shard3of3.bin": (THUNDER_HUB + "group1-shard3of3.bin?tfjs-format=file",
+                                     "c1c6b712e33456aa95aa556b6425528d04fe8730ce9b92de38ec58e947fede34"),
+}
+
+
 # Where the same files can also be found when the main source fails (issue #53: tfhub.dev has answered 404). Every
 # file taken from a mirror is held to the same SHA-256 as above. Kaggle's archive was checked on 2026-11-11: its
 # model.json and both shards match the hashes recorded here exactly.
 MIRRORS: Dict[str, str] = {
     "lightning/": "https://www.kaggle.com/api/v1/models/google/movenet/tfJs/singlepose-lightning/4/download",
+    "thunder/": "https://www.kaggle.com/api/v1/models/google/movenet/tfJs/singlepose-thunder/4/download",
 }
 
 
@@ -113,13 +135,17 @@ def fetch(dest: Path = VENDOR, assets: Dict[str, Tuple[str, str]] = ASSETS,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dest", default=str(VENDOR))
+    parser.add_argument("--thunder", action="store_true",
+                        help="also fetch MoveNet Thunder for the benchmark, into data/pose-benchmark/vendor/")
     args = parser.parse_args()
     try:
         fetch(Path(args.dest))
+        if args.thunder:
+            fetch(BENCH_VENDOR, BENCH_ASSETS)
     except (ValueError, OSError) as err:
         print(f"Failed: {err}", file=sys.stderr)
         return 1
-    print(f"Pose assets are in {args.dest}")
+    print(f"Pose assets are in {args.dest}" + (f" and {BENCH_VENDOR}" if args.thunder else ""))
     return 0
 
 
