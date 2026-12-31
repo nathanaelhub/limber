@@ -50,18 +50,57 @@ def flat(rows) -> List[float]:
     return [round(float(v), 2) for row in rows for v in row]
 
 
+OTHERS_SHARE = 0.10        # someone else in view for at least this share of the clip gets the note
+
+
+def pick_track(detections: List[List[Tuple[int, float]]]) -> Tuple[set, bool]:
+    """(the patient's track ids, whether someone else was in view) from each frame's (track id, box area) pairs.
+
+    The patient is the track with the largest box area summed over the clip: nearest the camera, for longest (spec
+    022, FR-004). A tracker can give one person a new id after they are hidden for a moment; a track that is never
+    in the same frame as the patient's is taken as the patient's too, largest first. Anyone else seen beside the
+    patient in at least 10% of the frames is "someone else in view"; a brief walk-past is not."""
+    total: Dict[int, float] = {}
+    frames_of: Dict[int, set] = {}
+    for n, frame in enumerate(detections):
+        for tid, area in frame:
+            total[tid] = total.get(tid, 0.0) + area
+            frames_of.setdefault(tid, set()).add(n)
+    if not total:
+        return set(), False
+    order = sorted(total, key=lambda t: (-total[t], t))
+    patient, covered = {order[0]}, set(frames_of[order[0]])
+    for tid in order[1:]:
+        if not frames_of[tid] & covered:
+            patient.add(tid)
+            covered |= frames_of[tid]
+    beside = sum(1 for frame in detections
+                 if any(t in patient for t, _ in frame) and any(t not in patient for t, _ in frame))
+    return patient, beside >= OTHERS_SHARE * len(detections)
+
+
 def yolo_frames(path, weights, fps: int = FPS) -> Dict[str, Any]:
-    """YOLO body points at 15 frames a second: the most confident person in each frame."""
+    """YOLO body points at 15 frames a second, for one person followed through the clip (Ultralytics tracking,
+    ByteTrack). In a frame where the tracker has not given anyone an id yet, the most confident person is used."""
     from ultralytics import YOLO
     model = YOLO(str(weights))
-    frames: List[Optional[List[float]]] = []
+    per_frame: List[List[Tuple[Optional[int], float, List[float], float]]] = []
     w = h = 0
     for img, w, h in sampled_frames(path, fps):
-        result = model(img, verbose=False)[0]
-        kp = result.keypoints
-        if kp is None or kp.data.shape[0] == 0:
-            frames.append(None)
-            continue
-        best = int(result.boxes.conf.argmax()) if result.boxes is not None and len(result.boxes) else 0
-        frames.append(flat(kp.data[best].tolist()))
-    return {"w": w, "h": h, "frames": frames, "pose_model": model_name(weights), "fps": fps}
+        result = model.track(img, persist=True, tracker="bytetrack.yaml", verbose=False)[0]
+        kp, boxes = result.keypoints, result.boxes
+        people = []
+        if kp is not None and kp.data.shape[0] and boxes is not None and len(boxes):
+            ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
+            for i, (bw, bh) in enumerate(boxes.xywh[:, 2:4].tolist()):
+                people.append((ids[i], bw * bh, flat(kp.data[i].tolist()), float(boxes.conf[i])))
+        per_frame.append(people)
+    patient, others = pick_track([[(t, a) for t, a, _, _ in people if t is not None] for people in per_frame])
+    frames: List[Optional[List[float]]] = []
+    for people in per_frame:
+        mine = [p for p in people if p[0] in patient]
+        untracked = [p for p in people if p[0] is None]
+        pool = mine or (untracked if not any(p[0] is not None for p in people) else [])
+        frames.append(max(pool, key=lambda p: p[3])[2] if pool else None)
+    return {"w": w, "h": h, "frames": frames, "pose_model": model_name(weights), "fps": fps,
+            "person_lock": "tracked", "others_in_view": others}

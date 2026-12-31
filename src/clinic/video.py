@@ -23,6 +23,7 @@ MAX_BAD_SHARE = 0.10                  # more than this share of malformed frames
 DEFAULT_MODEL = "movenet-lightning-4"
 CAMERA_NOTE = ("The camera angle may have hidden the movement: this set has more partial reps than full ones. "
                "Check the clip before relying on the count.")
+OTHERS_NOTE = "Someone else was in the video; Limber followed the person nearest the camera."
 
 
 class VideoRefused(PTLogError):
@@ -129,6 +130,11 @@ def analyze_points(store: SessionStore, patient_id: str, exercise_key: str, targ
     side_extras = ({"side_requested": side["requested"], "side_measured": side["measured"],
                     "side_visibility": side["visibility"]} if side else {})
     target = target_reps if isinstance(target_reps, int) and 1 <= target_reps <= 100 else None
+    # Spec 022 FR-004: a local engine that follows one person says so; browser pose finds a single person and
+    # cannot tell whether anyone else was in view.
+    tracked = pose_source != "browser" and isinstance(payload, dict) and payload.get("person_lock") == "tracked"
+    lock_extras = {"person_lock": "tracked" if tracked else "unavailable",
+                   "others_in_view": bool(tracked and payload.get("others_in_view") is True)}
 
     start = store.clock()
     tick = {"i": 0}
@@ -143,7 +149,7 @@ def analyze_points(store: SessionStore, patient_id: str, exercise_key: str, targ
         live = LiveSession(store, patient_id, exercise_key, target, clean_label(label), lambda _f: current["kp"],
                            fps=float(FPS), draw=False, clock=clock, source="video",
                            extras={"pose_model": model, "pose_source": pose_source, "fps_nominal": FPS,
-                                   "origin": "clinic-video", "camera_id": camera_id, **side_extras})
+                                   "origin": "clinic-video", "camera_id": camera_id, **side_extras, **lock_extras})
         live.recorder.sample_flush_seconds = 30.0     # one write every 30 clip-seconds, not every second
         session_id = live.start()
         dummy = np.zeros((1, 1, 3), dtype=np.uint8)
@@ -166,6 +172,8 @@ def camera_warnings(session) -> List[str]:
     note = side_note({"requested": extras.get("side_requested"), "measured": extras.get("side_measured")}
                      if extras.get("side_measured") else None)
     out = [note] if note else []
+    if extras.get("others_in_view"):
+        out.append(OTHERS_NOTE)
     for s in session.sets:
         if len(s.partial_reps) > len(s.reps):
             out.append(f"{s.exercise_name}: {CAMERA_NOTE}")
