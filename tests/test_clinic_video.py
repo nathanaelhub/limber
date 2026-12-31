@@ -238,3 +238,21 @@ def test_the_clinic_model_path_names_the_side_it_measured(tmp_db, fake_clock, mo
         sign_in(c)
         assert "Left side · as chosen" in c.get(f"/therapist/logs/{kept['session_id']}").text
         assert "the camera saw it better" in c.get(f"/therapist/logs/{swapped['session_id']}").text
+
+
+def test_the_session_page_says_which_pose_model_measured_it(tmp_db, fake_clock, monkeypatch):
+    """Spec 022 Story 1: a video session names its pose model and where it ran (issue #128)."""
+    seed(tmp_db, fake_clock)
+    fake_yolo(monkeypatch, "Squats")
+    with SessionStore(tmp_db, clock=fake_clock).open() as s:
+        clinic = video.analyze_with_yolo(s, tmp_db, "P-001", "squat", b"clip")["session_id"]
+        browser = video.analyze_points(s, "P-001", "squat", None, points("Squats"))["session_id"]
+        bare = s.start_session("P-001", "video", "old clip", {})
+        s.end_session(bare)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        assert "Pose model:</span> yolo11m-pose · the clinic model, on this computer" in \
+            c.get(f"/therapist/logs/{clinic}").text
+        assert "Pose model:</span> movenet-lightning-4 · browser pose, in the therapist&#x27;s browser" in \
+            c.get(f"/therapist/logs/{browser}").text
+        assert "Pose model:" not in c.get(f"/therapist/logs/{bare}").text

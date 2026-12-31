@@ -176,6 +176,8 @@ def log_pane(log: Optional[dict]) -> str:
     parts = [facts]
     if log.get("side"):
         parts.append(f'<p class="small"><span class="strong">Side measured:</span> {_e(log["side"])}</p>')
+    if log.get("model"):
+        parts.append(f'<p class="small"><span class="strong">Pose model:</span> {_e(log["model"])}</p>')
     if warnings:
         parts.append(f'<section class="sec"><h2>Warnings</h2><ul class="lines">{warnings}</ul></section>')
     if reps:

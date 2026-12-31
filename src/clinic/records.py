@@ -94,6 +94,7 @@ def log_data(store: SessionStore, session_id: int) -> dict:
     return {"session": session, "data": data, "reps": reps, "summary": summary, "target": target,
             "completion": round(summary["total_reps"] / target * 100) if target else None,
             "side": _side_line(session.source_extras or {}),
+            "model": _model_line(session.source_extras or {}),
             "timeline": [timeline_line(e) for e in data["events"]]}
 
 
@@ -105,6 +106,18 @@ def _side_line(extras: dict) -> Optional[str]:
     why = ("chosen because the camera saw it better" if extras.get("side_requested") not in (None, measured)
            else "as chosen")
     return f"{measured.capitalize()} side · {why}"
+
+
+POSE_SOURCES = {"browser": "browser pose, in the therapist's browser", "yolo": "the clinic model, on this computer"}
+
+
+def _model_line(extras: dict) -> Optional[str]:
+    """Which pose model measured a video (spec 022, Story 1), or None when none was recorded."""
+    model = extras.get("pose_model")
+    if not isinstance(model, str) or not model:
+        return None
+    where = POSE_SOURCES.get(extras.get("pose_source"))
+    return f"{model} · {where}" if where else model
 
 
 def timeline_line(e: dict) -> tuple:
