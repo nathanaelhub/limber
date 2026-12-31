@@ -94,7 +94,6 @@ class OverallFormAssessment:
 # These are based on PT literature for safe exercise ranges
 
 SAFETY_THRESHOLDS = {
-    "knee_hyperextension": 185,  # Degrees - stop if knee goes past this
     "knee_valgus_angle": 15,     # Degrees of inward collapse
     "trunk_lean_max": 30,        # Degrees from vertical during standing exercises
     "shoulder_elevation": 175,   # Max safe shoulder flexion
@@ -640,29 +639,17 @@ class FormAnalyzer:
                     details={"hip_rise": hip_rise}
                 ))
 
-        # Check 2: Knee angle safety (no hyperextension)
+        # Check 2: Knee angle. Hyperextension cannot be seen: the angle is unsigned, 0-180 degrees, so a check above
+        # 185 could never fire and was removed (spec 022, decision D2). The passing record stays so that every form
+        # score is unchanged.
         knee_angle = get_angle_from_keypoints(keypoints, [11, 13, 15])
         if knee_angle is not None:
-            if knee_angle > SAFETY_THRESHOLDS["knee_hyperextension"]:
-                results.append(FormCheckResult(
-                    check_name="knee_safety",
-                    passed=False,
-                    score=0,
-                    feedback=FormFeedback(
-                        message="STOP: Knee hyperextension risk!",
-                        priority=FeedbackPriority.CRITICAL,
-                        body_part="knee",
-                        frame_number=self.frame_count
-                    ),
-                    details={"knee_angle": knee_angle}
-                ))
-            else:
-                results.append(FormCheckResult(
-                    check_name="knee_safety",
-                    passed=True,
-                    score=100,
-                    details={"knee_angle": knee_angle}
-                ))
+            results.append(FormCheckResult(
+                check_name="knee_safety",
+                passed=True,
+                score=100,
+                details={"knee_angle": knee_angle}
+            ))
 
         # Check 3: Trunk stability
         trunk_angle = get_trunk_angle(keypoints)
@@ -952,7 +939,8 @@ class FormAnalyzer:
         ankle = extract_keypoint(keypoints, 15)
 
         if all(p is not None for p in [shoulder, hip, ankle]):
-            # Calculate angle - should be close to 180 for straight body
+            # Calculate angle - should be close to 180 for straight body. A sagging hip also reads below 180
+            # (the angle is unsigned), so it cannot be told apart from piking here (spec 022, decision D2).
             body_line_angle = calculate_angle(shoulder, hip, ankle)
 
             if body_line_angle < 160:  # Hip piking
@@ -967,19 +955,6 @@ class FormAnalyzer:
                         frame_number=self.frame_count
                     ),
                     details={"body_line_angle": body_line_angle, "issue": "piking"}
-                ))
-            elif body_line_angle > 190:  # Hip sagging
-                results.append(FormCheckResult(
-                    check_name="body_alignment",
-                    passed=False,
-                    score=max(50, 270 - body_line_angle),
-                    feedback=FormFeedback(
-                        message="Engage your core - don't let your hips sag",
-                        priority=FeedbackPriority.WARNING,
-                        body_part="hip",
-                        frame_number=self.frame_count
-                    ),
-                    details={"body_line_angle": body_line_angle, "issue": "sagging"}
                 ))
             else:
                 results.append(FormCheckResult(

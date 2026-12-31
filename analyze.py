@@ -55,6 +55,36 @@ from src.ptlog.store import SessionStore, default_db_path
 
 
 # =============================================================================
+# ENGINE SETTINGS (config.yaml `settings:`)
+# =============================================================================
+
+DEFAULT_SETTINGS = {"confidence_threshold": 0.3, "smoothing_window": 5}
+
+
+def load_settings(config_path=None) -> Dict[str, Any]:
+    """The engine's settings from config.yaml, each falling back to its default when missing or invalid (spec 022,
+    FR-011). Read once at import; the defaults are the values the engine has always used."""
+    path = Path(config_path) if config_path else Path(__file__).resolve().parent / "config.yaml"
+    out = dict(DEFAULT_SETTINGS)
+    try:
+        block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("settings")
+    except (OSError, yaml.YAMLError, AttributeError):
+        return out
+    if not isinstance(block, dict):
+        return out
+    conf = block.get("confidence_threshold")
+    if isinstance(conf, (int, float)) and not isinstance(conf, bool) and 0 <= conf <= 1:
+        out["confidence_threshold"] = float(conf)
+    window = block.get("smoothing_window")
+    if isinstance(window, int) and not isinstance(window, bool) and window >= 1:
+        out["smoothing_window"] = window
+    return out
+
+
+SETTINGS = load_settings()
+
+
+# =============================================================================
 # DATA CLASSES FOR STRUCTURED METRICS
 # =============================================================================
 
@@ -190,7 +220,7 @@ def extract_keypoint(keypoints: np.ndarray, index: int) -> Optional[np.ndarray]:
         index: Keypoint index (0-16)
 
     Returns:
-        [x, y] coordinates if confidence > 0.3, else None
+        [x, y] coordinates if confidence clears `confidence_threshold` (config.yaml, default 0.3), else None
     """
     if keypoints is None or len(keypoints) == 0:
         return None
@@ -199,7 +229,7 @@ def extract_keypoint(keypoints: np.ndarray, index: int) -> Optional[np.ndarray]:
     kp = keypoints[index]
 
     # Check confidence threshold
-    if len(kp) >= 3 and kp[2] < 0.3:
+    if len(kp) >= 3 and kp[2] < SETTINGS["confidence_threshold"]:
         return None
 
     return np.array([kp[0], kp[1]])
@@ -287,7 +317,7 @@ class ExerciseTracker:
         self.partial_rep_pending = False  # True when user entered idle zone
 
         # Smooth angle tracking (reduce noise)
-        self.angle_buffer = deque(maxlen=5)
+        self.angle_buffer = deque(maxlen=SETTINGS["smoothing_window"])   # config.yaml, default 5
 
         # Rep timing
         self.rep_start_frame = 0
