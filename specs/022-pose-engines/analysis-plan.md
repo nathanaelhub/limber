@@ -70,3 +70,23 @@ out of the exact-match rate and the decision until #119 is fixed. Their end-rang
 depend on the thresholds and stay in. If #119 is fixed by setting thresholds from recorded clips, the first
 volunteer recorded is the tuning set, as section 3 already says, and is left out of the decision for every
 movement.
+
+## Amendment 2 — 30 December 2026, before any clip exists
+
+**What was seen:** no outcome. Writing the benchmark code needed an exact rule for "the engine's median angle over
+the 2-second end-range hold" in section 2 (iii), which the first version left in words.
+
+**Change, fixed now, before any clip exists:**
+- **The hold** is a 2-second window (30 frames) in the second half of the clip with at least 20 measured frames,
+  whose middle 80% of angles spans 10° or less. Of the windows that qualify, the one furthest toward end range is
+  used. "Toward end range" is fixed per movement in engine degrees, from the convention table: larger for knee
+  extension, shoulder flexion and hip abduction; smaller for the rest.
+- A clip with no qualifying window has no end-range angle for that engine. That counts against the engine in the
+  coverage figure, and the plain and careful routes report coverage beside the error.
+- **Ranges:** the 2.5th to 97.5th percentiles of 2,000 bootstrap draws (seed 22) that resample volunteers.
+- **"Beats by a margin with the range excluding zero":**
+  - for exact-match, the candidate's paired gain is at least 10 points and the lower end of its range is above 0;
+  - for end-range error, the paired reduction is at least 5° and its range excludes 0.
+- **If more than one engine qualifies,** the largest exact-match gain is chosen, then the largest error reduction.
+- **The licence check** compares the best Apache-licensed engine with the best YOLO engine on the same paired
+  differences: within 5 points of exact-match and within 3° of end-range error.

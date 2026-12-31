@@ -50,3 +50,22 @@ in `goniometer_deg` like the others.
 - Labels: `specs/022-pose-engines/labels.csv`, committed, with the columns `clip`, `volunteer` (`V-01`…),
   `movement`, `camera_angle`, `side`, `rater_1`, `rater_2`, `rater_3`, `consensus_reps`, `goniometer_deg`. No
   names, faces or dates of birth.
+
+## Running the benchmark
+
+Once the clips are in `data/pose-benchmark/clips/` and `labels.csv` is filled in:
+
+```bash
+.venv/bin/python -m pip install -r requirements.txt -r requirements-bench.txt
+.venv/bin/python -m playwright install chromium
+.venv/bin/python scripts/fetch_portal_assets.py --thunder        # MoveNet Lightning and Thunder weights
+.venv/bin/python scripts/compare_pose.py --labels specs/022-pose-engines/labels.csv --make --aigym \
+    --json data/pose-benchmark/rows.json                         # every engine, every clip; points cached
+.venv/bin/python scripts/pose_results.py data/pose-benchmark/rows.json --out specs/022-pose-engines/results.md
+```
+
+- `compare_pose.py` refuses a `labels.csv` with any column the protocol does not list, names every clip it cannot
+  find, and lists clips whose two raters are more than one rep apart with no third count.
+- The YOLO26 weights download into `models/` the first time they are used.
+- Making every engine's points for the three demo clips took about 4 minutes on the owner's laptop, so the full
+  set of 81 clips should take about 2 hours. A second run reuses the cached points.

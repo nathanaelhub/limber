@@ -16,6 +16,36 @@ Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset 
 
 ---
 
+## Update 26 — 2026-12-30 — A Benchmark Every Pose Engine Goes Through
+
+Feature spec: `specs/022-pose-engines/` (Story 3, FR-005 to FR-010). Development only: nothing changes in the app
+or on the hosted demo.
+
+- **One command, every engine**: `scripts/compare_pose.py` now takes a list of engines, by default the owner's
+  decision D1:
+  - MoveNet Lightning and Thunder;
+  - YOLO11m;
+  - YOLO26 n, s and m;
+  - RTMPose.
+
+  It makes each engine's body points once, caches them, and runs every clip through the same pipeline. Each row
+  records the engine's licence and its milliseconds per frame. Ultralytics AIGym's count is reported beside them
+  as a second opinion.
+- **Browser engines** run in headless Chrome (`scripts/browser_points.py`). The page pauses on each frame shown
+  while the model reads it, so no step is skipped. The script counts skipped steps and refuses points with gaps.
+  MoveNet Thunder's weights (Apache-2.0) download, hash-checked, into `data/pose-benchmark/vendor/`, and the app
+  never serves them.
+- **Labels**: `specs/022-pose-engines/labels.csv` is the empty template. The loader refuses any column the protocol
+  does not list, so no names can get in.
+- **The analysis**: `scripts/pose_results.py` applies `analysis-plan.md` and its two amendments, unchanged, and
+  writes `results.md`, decision first. It is tested on made-up data with known answers and has not been run on any
+  real clip.
+- **Smoke run** on the three G2 demo clips: every engine ran, and G2's own rows came out identical. These clips
+  never count toward the decision.
+- **Install for the benchmark**: `pip install -r requirements-bench.txt`, then `playwright install chromium`.
+
+---
+
 ## Update 25 — 2026-12-30 — The Clinic Model Follows the Patient
 
 Feature spec: `specs/022-pose-engines/` (Story 2, FR-004). Local installs only. No reset needed. Reinstall the

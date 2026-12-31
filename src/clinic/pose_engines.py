@@ -10,6 +10,7 @@ Ultralytics and OpenCV are imported only when an engine runs: the hosted demo ne
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -86,8 +87,11 @@ def yolo_frames(path, weights, fps: int = FPS) -> Dict[str, Any]:
     model = YOLO(str(weights))
     per_frame: List[List[Tuple[Optional[int], float, List[float], float]]] = []
     w = h = 0
+    ms: List[float] = []
     for img, w, h in sampled_frames(path, fps):
+        t0 = time.perf_counter()
         result = model.track(img, persist=True, tracker="bytetrack.yaml", verbose=False)[0]
+        ms.append((time.perf_counter() - t0) * 1000)
         kp, boxes = result.keypoints, result.boxes
         people = []
         if kp is not None and kp.data.shape[0] and boxes is not None and len(boxes):
@@ -102,5 +106,54 @@ def yolo_frames(path, weights, fps: int = FPS) -> Dict[str, Any]:
         untracked = [p for p in people if p[0] is None]
         pool = mine or (untracked if not any(p[0] is not None for p in people) else [])
         frames.append(max(pool, key=lambda p: p[3])[2] if pool else None)
+    ms.sort()
     return {"w": w, "h": h, "frames": frames, "pose_model": model_name(weights), "fps": fps,
-            "person_lock": "tracked", "others_in_view": others}
+            "person_lock": "tracked", "others_in_view": others, "ms_per_frame": ms[len(ms) // 2] if ms else None}
+
+
+def rtmpose_frames(path, mode: str = "balanced", fps: int = FPS) -> Dict[str, Any]:
+    """RTMPose body points (rtmlib, Apache-2.0; benchmark only, spec 022 D1) at 15 frames a second: the person with
+    the largest body-point box in each frame, since rtmlib does not track. Its scores are SimCC confidences, which
+    can exceed 1; the frame check clamps them to 0-1, as for every engine."""
+    import numpy as np
+    from rtmlib import Body
+    body = Body(mode=mode, backend="onnxruntime", device="cpu", to_openpose=False)
+    frames: List[Optional[List[float]]] = []
+    ms: List[float] = []
+    w = h = 0
+    for img, w, h in sampled_frames(path, fps):
+        t0 = time.perf_counter()
+        keypoints, scores = body(img)
+        ms.append((time.perf_counter() - t0) * 1000)
+        if keypoints is None or len(keypoints) == 0:
+            frames.append(None)
+            continue
+        areas = [float(np.ptp(k[:, 0]) * np.ptp(k[:, 1])) for k in keypoints]
+        i = int(np.argmax(areas))
+        frames.append(flat(np.column_stack([keypoints[i], scores[i]]).tolist()))
+    ms.sort()
+    return {"w": w, "h": h, "frames": frames, "pose_model": f"rtmpose-{mode}", "fps": fps,
+            "person_lock": "unavailable", "ms_per_frame": ms[len(ms) // 2] if ms else None}
+
+
+def aigym_reps(path, kpts, up_angle: float, down_angle: float, weights) -> Optional[int]:
+    """Ultralytics' own rep counter (`solutions.AIGym`) over the whole clip: a second opinion on counting, reported
+    beside the engines, never a candidate (spec 022 D1). Its angles are its own, not the engine's."""
+    import cv2
+    from ultralytics import solutions
+    gym = solutions.AIGym(model=str(weights), kpts=list(kpts), up_angle=float(up_angle), down_angle=float(down_angle),
+                          show=False, verbose=False)
+    cap = cv2.VideoCapture(str(path))
+    count = None
+    try:
+        while True:
+            ok, img = cap.read()
+            if not ok:
+                break
+            result = gym(img)
+            counts = getattr(result, "workout_count", None)
+            if counts:
+                count = max(int(c) for c in (counts if isinstance(counts, (list, tuple)) else [counts]))
+    finally:
+        cap.release()
+    return count

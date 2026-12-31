@@ -1,0 +1,10 @@
+# Pose-engine benchmark only (spec 022). Never needed by the app, the clinic computer or the hosted demo.
+#   .venv/bin/python -m pip install -r requirements.txt -r requirements-bench.txt
+#   .venv/bin/python -m playwright install chromium
+#   .venv/bin/python scripts/fetch_portal_assets.py --thunder
+# YOLO26 weights download into models/ the first time an engine uses them.
+
+rtmlib>=0.0.16          # RTMPose, Apache-2.0: the free-licence comparator (decision D1)
+onnxruntime>=1.20       # runs RTMPose on the CPU (MIT)
+playwright>=1.50        # headless Chrome for MoveNet Lightning and Thunder (Apache-2.0)
+shapely>=2.0            # Ultralytics AIGym, the second opinion on counting
