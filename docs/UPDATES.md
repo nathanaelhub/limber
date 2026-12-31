@@ -2,6 +2,20 @@
 
 ---
 
+## Update 23 — 2026-12-30 — Two Form Checks That Could Never Fire Are Gone
+
+Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset needed; no score changes.
+
+- **Removed**: the knee hyperextension warning (above 185°) and the push-up "hips sag" warning (above 190°). The
+  engine's joint angle runs from 0° to 180°, so neither could ever appear. Seeing hyperextension or a sagging hip
+  needs a signed angle, which is a later spec if a PT asks for it.
+- **Unchanged**: every form score. The passing checks beside them stay, so the average comes out the same (checked
+  on the G2 clips: identical numbers).
+- **Settings**: `confidence_threshold` and `smoothing_window` in `config.yaml` are now read (they were ignored).
+  The defaults are the values the engine always used, 0.3 and 5.
+
+---
+
 ## Update 22 — 2026-11-16 — Admins See Who Did What
 
 Feature spec: `specs/021-therapist-extras/` (Story N4). Uses the v19 column added in Update 20, so no reset is needed.
