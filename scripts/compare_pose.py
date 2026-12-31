@@ -33,32 +33,11 @@ FPS = 15
 
 
 def yolo_points(video: Path, weights: Path) -> dict:
-    """YOLO body points at 15 frames per second, the most confident person in each frame."""
-    import cv2
-    from ultralytics import YOLO
-    model = YOLO(str(weights))
-    cap = cv2.VideoCapture(str(video))
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    frames, i, next_t = [], 0, 0.0
-    while True:
-        ok, img = cap.read()
-        if not ok:
-            break
-        t = i / src_fps
-        i += 1
-        if t + 1e-9 < next_t:
-            continue
-        next_t += 1 / FPS
-        result = model(img, verbose=False)[0]
-        kp = result.keypoints
-        if kp is None or kp.data.shape[0] == 0:
-            frames.append(None)
-            continue
-        best = int(result.boxes.conf.argmax()) if result.boxes is not None and len(result.boxes) else 0
-        frames.append([round(float(v), 2) for row in kp.data[best].tolist() for v in row])
-    cap.release()
-    return {"clip": video.name, "w": w, "h": h, "fps": FPS, "model": "yolo11m-pose", "frames": frames}
+    """YOLO body points at 15 frames per second, the most confident person in each frame: the same adapter the
+    clinic computer's video analysis uses (`src/clinic/pose_engines.py`, spec 022 FR-001)."""
+    from src.clinic import pose_engines
+    d = pose_engines.yolo_frames(video, weights, FPS)
+    return {"clip": video.name, "w": d["w"], "h": d["h"], "fps": FPS, "model": d["pose_model"], "frames": d["frames"]}
 
 
 def replay(points: dict, exercise_key: str) -> dict:

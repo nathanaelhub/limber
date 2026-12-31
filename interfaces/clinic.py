@@ -1148,8 +1148,10 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         data = clips[0][1] if clips else b""
         if len(data) > clinic_video.YOLO_MAX_BYTES:
             return json_response({"error": "This clip is larger than 500 MB."}, 413)
+        target = (_text(body, "target_reps") or "").strip()
         result = clinic_video.analyze_with_yolo(ctx.store, db_path, pid, _text(body, "exercise") or "", data,
-                                                label=body.get("label"))
+                                                label=body.get("label"),
+                                                target_reps=int(target) if target.isdigit() else None)
         return json_response({"redirect": f"{PREFIX}/logs/{result['session_id']}", **{
             k: result[k] for k in ("reps", "rom", "form", "warnings")}}, 201)
 
