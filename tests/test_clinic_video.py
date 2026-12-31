@@ -14,9 +14,20 @@ from tests.clinic_helpers import H, client, seed, sign_in
 POSE = Path(__file__).resolve().parent / "fixtures" / "pose"
 
 
-def points(clip):
-    d = json.loads((POSE / f"{clip}.demo.video.mp4.movenet.json").read_text())
+def points(clip, engine="movenet"):
+    d = json.loads((POSE / f"{clip}.demo.video.mp4.{engine}.json").read_text())
     return {"w": d["w"], "h": d["h"], "pose_model": d["model"], "frames": d["frames"]}
+
+
+def fake_yolo(monkeypatch, clip, calls=None):
+    """The clinic model's points for a demo clip, from the committed G2 fixture: CI never runs Ultralytics."""
+    from src.clinic import pose_engines
+
+    def run(path, weights, fps):
+        if calls is not None:
+            calls.append((path, Path(path).read_bytes(), Path(str(weights)).name, fps))
+        return points(clip, "yolo")
+    monkeypatch.setattr(pose_engines, "yolo_frames", run)
 
 
 @pytest.fixture
@@ -101,29 +112,67 @@ def test_a_session_with_no_reps_shows_no_average(tmp_db, fake_clock):
 
 
 def test_a_local_install_with_the_clinic_model_analyses_with_yolo(tmp_db, fake_clock, monkeypatch):
-    """Owner's G2 decision: local installs keep YOLO. The route runs the clinic model over the uploaded clip (faked
-    here: the real model is tested by the engine's own tests) and opens the session's log."""
+    """Owner's G2 decision: local installs keep YOLO. Spec 022 FR-001: its points go through the same pipeline as
+    browser pose, so the session has the side measured, the target, form scores and the pose model."""
     seed(tmp_db, fake_clock)
     calls = []
-
-    def fake_run(path, exercise, patient, db_path, label, weights):
-        calls.append((Path(path).exists(), exercise, patient, label))
-        with SessionStore(db_path, clock=fake_clock).open() as s:
-            sid = s.start_session(patient, "video", label, {"pose_model": "yolo11m-pose"})
-            s.end_session(sid)
+    fake_yolo(monkeypatch, "Squats", calls)
     monkeypatch.setattr(video, "yolo_available", lambda weights=video.YOLO_WEIGHTS: True)
-    monkeypatch.setattr(video, "run_yolo", fake_run)
     with client(tmp_db, fake_clock) as c:
         sign_in(c)
         assert 'value="yolo" checked' in c.get("/therapist/video").text
-        r = c.post("/therapist/api/video/yolo", data={"patient_id": "P-001", "exercise": "squat", "label": "Side view"},
+        r = c.post("/therapist/api/video/yolo", data={"patient_id": "P-001", "exercise": "squat", "label": "Side view",
+                                                       "target_reps": "8"},
                    files=[("files", ("clip.mp4", b"not really a video", "video/mp4"))], headers=H)
         assert r.status_code == 201 and r.json()["redirect"].startswith("/therapist/logs/"), r.text
-        assert calls == [(True, "squat", "P-001", "Side view")]
+        assert r.json()["reps"] == 4                                   # G2: the clinic model counts the squats
+        (path, *rest), = calls
+        assert rest == [b"not really a video", "yolo11m-pose.pt", 15]
+        assert not Path(path).exists()                                 # the clip is not kept
         with SessionStore(tmp_db, clock=fake_clock).open() as s:
-            assert s.list_sessions("P-001")[0].origin == "clinic"          # the clinic model's own origin
+            (row,) = s.list_sessions("P-001")
+            session = s.load_session(row.id)
+            assert row.origin == "clinic"                              # the clinic model's own origin, as before
+            assert session.sets[0].target_reps == 8 and session.avg_form_score is not None
+            extras = session.source_extras
+            assert (extras["pose_model"], extras["pose_source"], extras["camera_id"]) == \
+                ("yolo11m-pose", "yolo", "clinic-yolo")
+            assert extras["fps_nominal"] == 15
         assert c.post("/therapist/api/video/yolo", data={"patient_id": "P-002", "exercise": "squat"},
                       files=[("files", ("c.mp4", b"x", "video/mp4"))], headers=H).status_code == 404
+
+
+def test_both_engines_give_the_same_kind_of_session(tmp_db, fake_clock, monkeypatch):
+    """Spec 022 SC-001: one clip through the browser path and the clinic path gives sessions with the same fields,
+    each naming its pose model, and the two never share an origin."""
+    seed(tmp_db, fake_clock)
+    fake_yolo(monkeypatch, "Pushups")
+    with SessionStore(tmp_db, clock=fake_clock).open() as s:
+        browser = video.analyze_points(s, "P-001", "pushup_right", 10, points("Pushups"))
+        clinic = video.analyze_with_yolo(s, tmp_db, "P-001", "pushup_right", b"clip", target_reps=10)
+        a, b = (s.load_session(r["session_id"]) for r in (browser, clinic))
+        assert set(a.source_extras) == set(b.source_extras)
+        assert (a.source_extras["pose_model"], b.source_extras["pose_model"]) == ("movenet-lightning-4", "yolo11m-pose")
+        assert a.sets[0].target_reps == b.sets[0].target_reps == 10
+        origins = {r.id: r.origin for r in s.list_sessions("P-001")}
+        assert (origins[a.id], origins[b.id]) == ("browser", "clinic")
+    assert browser["side"] == clinic["side"] == "left"                 # both see the left arm (#24)
+    assert set(browser) == set(clinic)
+
+
+def test_a_clip_the_clinic_model_cannot_read_is_refused(tmp_db, fake_clock, monkeypatch):
+    from src.clinic import pose_engines
+    seed(tmp_db, fake_clock)
+
+    def unreadable(path, weights, fps):
+        raise ValueError("The clip could not be opened.")
+    monkeypatch.setattr(pose_engines, "yolo_frames", unreadable)
+    with SessionStore(tmp_db, clock=fake_clock).open() as s:
+        with pytest.raises(video.VideoRefused, match="could not be analysed"):
+            video.analyze_with_yolo(s, tmp_db, "P-001", "squat", b"clip")
+        with pytest.raises(video.VideoRefused, match="Choose a clip"):
+            video.analyze_with_yolo(s, tmp_db, "P-001", "squat", b"")
+        assert s.list_sessions("P-001") == []
 
 
 def test_hosted_or_without_the_model_there_is_no_yolo(tmp_db, fake_clock, monkeypatch):
@@ -176,16 +225,16 @@ def test_the_session_page_says_which_side_was_measured(tmp_db, fake_clock):
         assert "Side measured" not in c.get(f"/therapist/logs/{squat}").text
 
 
-def test_the_clinic_model_path_names_the_side_it_ran(tmp_db, fake_clock, monkeypatch):
+def test_the_clinic_model_path_names_the_side_it_measured(tmp_db, fake_clock, monkeypatch):
+    """The clinic model now chooses the side the camera saw better, as browser pose does (#24, spec 022 FR-001)."""
     seed(tmp_db, fake_clock)
-
-    def fake_run(path, exercise, patient, db_path, label, weights):
-        with SessionStore(db_path, clock=fake_clock).open() as s:
-            s.end_session(s.start_session(patient, "video", label, {"pose_model": "yolo11m-pose"}))
-    monkeypatch.setattr(video, "run_yolo", fake_run)
+    fake_yolo(monkeypatch, "Pushups")
     with SessionStore(tmp_db, clock=fake_clock).open() as s:
-        result = video.analyze_with_yolo(s, tmp_db, "P-001", "pushup_right", b"clip")
-    assert result["side"] == "right" and result["warnings"] == []
+        kept = video.analyze_with_yolo(s, tmp_db, "P-001", "pushup", b"clip")
+        swapped = video.analyze_with_yolo(s, tmp_db, "P-001", "pushup_right", b"clip")
+    assert kept["side"] == "left" and kept["warnings"] == []
+    assert swapped["side"] == "left" and any("Measured the left side" in w for w in swapped["warnings"])
     with client(tmp_db, fake_clock) as c:
         sign_in(c)
-        assert "Right side · as chosen" in c.get(f"/therapist/logs/{result['session_id']}").text
+        assert "Left side · as chosen" in c.get(f"/therapist/logs/{kept['session_id']}").text
+        assert "the camera saw it better" in c.get(f"/therapist/logs/{swapped['session_id']}").text

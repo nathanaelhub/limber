@@ -107,9 +107,14 @@ def frames_from(payload: Any) -> tuple:
 
 
 def analyze_points(store: SessionStore, patient_id: str, exercise_key: str, target_reps: Optional[int],
-                   payload: Any, label: Any = None) -> Dict[str, Any]:
+                   payload: Any, label: Any = None, pose_source: str = "browser",
+                   camera_id: str = "browser") -> Dict[str, Any]:
     """Count and score the clip; record it under the patient. The caller has checked the patient is on the
-    caseload. Refuses an archived plan, a session already running for the patient, or an unknown exercise."""
+    caseload. Refuses an archived plan, a session already running for the patient, or an unknown exercise.
+
+    Every pose engine comes through here (spec 022, FR-001): the browser's MoveNet points, or a local engine's
+    (`pose_engines`). `pose_source` sets the session's origin: "browser" is its own origin, any other source is the
+    clinic's (`src/ptlog/origin.py`)."""
     import numpy as np
     from src.live_session import LiveSession
     if exercise_key not in dict(exercises()):
@@ -137,8 +142,8 @@ def analyze_points(store: SessionStore, patient_id: str, exercise_key: str, targ
     try:
         live = LiveSession(store, patient_id, exercise_key, target, clean_label(label), lambda _f: current["kp"],
                            fps=float(FPS), draw=False, clock=clock, source="video",
-                           extras={"pose_model": model, "pose_source": "browser", "fps_nominal": FPS,
-                                   "origin": "clinic-video", "camera_id": "browser", **side_extras})
+                           extras={"pose_model": model, "pose_source": pose_source, "fps_nominal": FPS,
+                                   "origin": "clinic-video", "camera_id": camera_id, **side_extras})
         live.recorder.sample_flush_seconds = 30.0     # one write every 30 clip-seconds, not every second
         session_id = live.start()
         dummy = np.zeros((1, 1, 3), dtype=np.uint8)
@@ -184,40 +189,30 @@ def yolo_available(weights: str = YOLO_WEIGHTS) -> bool:
 
 
 def analyze_with_yolo(store: SessionStore, db_path, patient_id: str, exercise_key: str, data: bytes,
-                      label: Any = None, weights: str = YOLO_WEIGHTS) -> Dict[str, Any]:
-    """Run the clinic model over an uploaded clip, as video analysis always has locally, and record it. The clip is
-    written to a temporary file and deleted afterwards; only the measurements are kept."""
+                      label: Any = None, weights: str = YOLO_WEIGHTS,
+                      target_reps: Optional[int] = None) -> Dict[str, Any]:
+    """Run the clinic model over an uploaded clip and record it through the same pipeline as browser pose (spec 022,
+    FR-001): side choice, target reps, form checks, camera notes and the pose model, at 15 frames a second. The clip
+    is written to a temporary file and deleted afterwards; only the measurements are kept. `db_path` is unused since
+    the session is recorded through `store`; it is kept for the route's call."""
     import os
     import tempfile
+    from src.clinic import pose_engines
     if exercise_key not in dict(exercises()):
         raise VideoRefused("Choose an exercise.")
-    if store.current_plan(patient_id) is None and store.plans(patient_id):
-        raise VideoRefused("This patient's plan of care is archived, so nothing new can be recorded.")
-    if store.conn.execute("SELECT 1 FROM sessions WHERE patient_id = ? AND status = 'running'",
-                          (patient_id,)).fetchone():
-        raise VideoRefused("A session is being recorded for this patient right now. Try again when it ends.")
     if not data:
         raise VideoRefused("Choose a clip first.")
-    before = {r.id for r in store.list_sessions(patient_id)}
     fd, path = tempfile.mkstemp(suffix=".mp4")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        run_yolo(path, exercise_key, patient_id, db_path, clean_label(label), weights)
+        try:
+            payload = pose_engines.yolo_frames(path, weights, FPS)
+        except ValueError:
+            raise VideoRefused("The clip could not be analysed. Try another clip or the browser option.")
     finally:
         os.unlink(path)
-    new = [r for r in store.list_sessions(patient_id) if r.id not in before]
-    if not new:
+    if not payload["frames"]:
         raise VideoRefused("The clip could not be analysed. Try another clip or the browser option.")
-    if mirror(exercise_key, dict(exercises())):            # the clinic model reads the clip itself: say the side run
-        store.session_note_side(new[0].id, side_of(exercise_key))
-    session = store.load_session(new[0].id)
-    return {"session_id": session.id, "reps": session.total_reps or 0, "rom": session.avg_rom,
-            "form": session.avg_form_score, "side": (session.source_extras or {}).get("side_measured"),
-            "warnings": camera_warnings(session)}
-
-
-def run_yolo(path: str, exercise_key: str, patient_id: str, db_path, label: str, weights: str) -> None:
-    import analyze
-    analyze.main(path, exercise_name=exercise_key, output_path=None, model_path=weights, show_video=False,
-                 patient_id=patient_id, db_path=db_path, source_ref=label)
+    return analyze_points(store, patient_id, exercise_key, target_reps, payload, label=label,
+                          pose_source="yolo", camera_id="clinic-yolo")

@@ -16,6 +16,23 @@ Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset 
 
 ---
 
+## Update 24 — 2026-12-30 — The Clinic Model Gives the Full Video Session
+
+Feature spec: `specs/022-pose-engines/` (Story 1, FR-001 to FR-003). Local installs only; the hosted demo is
+unchanged. No reset needed.
+
+- **Video analysis with the clinic model (YOLO)** now goes through the same pipeline as browser pose. The session
+  shows the side measured and why, reps against the target (the page now sends it), form scores, the camera notes,
+  and the pose model, at 15 frames a second.
+- **Side choice**: for a left/right exercise the clinic model now measures the side the camera saw better, as
+  browser pose does (#24). On the G2 leg-extension clip it measures the right leg: 2 of 3 reps, where the left
+  counted 1.
+- **Same numbers**: on the G2 clips the clinic model's reps, range of motion and form scores are unchanged.
+- **Trends**: clinic-model videos keep the clinic's origin, so they stay in the same trend as before; browser pose
+  keeps its own.
+
+---
+
 ## Update 22 — 2026-11-16 — Admins See Who Did What
 
 Feature spec: `specs/021-therapist-extras/` (Story N4). Uses the v19 column added in Update 20, so no reset is needed.

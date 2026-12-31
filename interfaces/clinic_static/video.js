@@ -76,7 +76,7 @@
       say("Analysing on this computer with the clinic model. A long clip can take a few minutes…");
       try {
         const data = new FormData();
-        ["patient_id", "exercise", "label"].forEach((k) => data.append(k, form.elements[k].value));
+        ["patient_id", "exercise", "target_reps", "label"].forEach((k) => data.append(k, form.elements[k].value));
         data.append("files", file);
         const r = await fetch("/therapist/api/video/yolo", { method: "POST", credentials: "same-origin", body: data });
         const body = await r.json().catch(() => ({}));
