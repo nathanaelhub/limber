@@ -57,3 +57,16 @@ plain route shows, overlapping ranges for most movements, and the YOLO models ah
 Healthy adults only: nothing here speaks to patients with limited range, braces or walkers. With 3 to 5 volunteers
 the ranges will be wide. One phone. A goniometer reading is itself about ±5°, so angle differences under 5° are
 inside measurement noise. Hand counts can disagree on partial reps.
+
+## Amendment 1 — 30 December 2026, before any clip exists
+
+**What was seen:** no outcome. While filling in the convention table in `clip-protocol.md`, ideal body points for
+each movement, measured with the engine's own angle function, showed that hip abduction, seated hip flexion and
+seated trunk flexion can never count a rep with their current thresholds, whichever engine measures them (issue
+#119). Every engine would score 0 reps on them, so their rep rows cannot tell the engines apart.
+
+**Change:** for quantities (i) and (ii), these three movements and their `_right` variants are reported but left
+out of the exact-match rate and the decision until #119 is fixed. Their end-range angles, quantity (iii), do not
+depend on the thresholds and stay in. If #119 is fixed by setting thresholds from recorded clips, the first
+volunteer recorded is the tuning set, as section 3 already says, and is left out of the decision for every
+movement.

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-30
 
-**Status**: Draft, awaiting the owner's approval and decisions D1 to D4 below. Depends on 007 (browser pose, origin
+**Status**: Approved 2026-12-30 with decisions D1 to D3 (below); D4 waits for the results. Depends on 007 (browser pose, origin
 D2), 019 (the clinic app's video analysis, gate G2) and 020 (the hosted demo).
 
 **Input**: On 30 December 2026 the owner asked how Ultralytics YOLO can make Limber good enough to sell to a real
@@ -115,7 +115,7 @@ and ranges behind it and the licence cost it implies.
 - **FR-005**: `scripts/compare_pose.py` takes a list of engines instead of its two hardcoded models
   (`compare_pose.py:100-101`). The default list is D1. Each row records the engine's licence.
 - **FR-006**: The labelled clip set follows `clip-protocol.md` (in this folder): the 9 movements in `config.yaml`,
-  each from the side, the front and 45°, by at least 3 volunteers (at least 81 clips), with one 2-second hold at
+  each from the side, the front and 45°, by 3 volunteers (D3; at least 81 clips), with one 2-second hold at
   end range per clip. Clips live in a git-ignored folder on the owner's machine.
 - **FR-007**: `labels.csv` (committed) holds per clip: volunteer code, movement, camera angle, side, each rater's
   rep count, the consensus count, and the goniometer reading at the hold where one was taken. No names, no faces,
@@ -133,17 +133,25 @@ and ranges behind it and the licence cost it implies.
 
 ## Owner Decisions
 
-- **D1 — Engines compared.** Default: MoveNet Lightning (hosted today), MoveNet Thunder (same browser runtime,
-  Apache-2.0), YOLO11m-pose (clinic today), YOLO26-pose n/s/m (Ultralytics, January 2026, AGPL-3.0), and RTMPose
-  through `rtmlib` (Apache-2.0) as the free-licence comparator. Ultralytics' `AIGym` rep counter
-  (`analyze.py:1314`) is reported beside them as a second opinion on counting, not as a candidate.
-- **D2 — The two dead form checks.** Either (a) remove them and say so in the form notes' documentation, or (b)
-  measure a signed knee and hip angle so hyperextension and hip sag can be seen, which changes calibration and
-  needs its own threshold work. Recommended: (a) now, (b) as a later spec if a PT asks for it.
-- **D3 — Labels.** Who takes the goniometer readings (a PT or PT student, through the professor) and how many
-  volunteers (at least 3; 5 gives tighter ranges).
+- **D1 — Engines compared. Decided 2026-12-30: the full list.** MoveNet Lightning (hosted today), MoveNet Thunder
+  (same browser runtime, Apache-2.0), YOLO11m-pose (clinic today), YOLO26-pose n/s/m (Ultralytics, January 2026,
+  AGPL-3.0), and RTMPose through `rtmlib` (Apache-2.0) as the free-licence comparator. Ultralytics' `AIGym` rep
+  counter (`analyze.py:1314`) is reported beside them as a second opinion on counting, not as a candidate.
+- **D2 — The two dead form checks. Decided 2026-12-30: (a) remove them now.** A signed knee and hip angle, which
+  would let hyperextension and hip sag be seen, is a later spec if a PT asks for it.
+- **D3 — Labels. Decided 2026-12-30:** a PT or PT student from the professor's contacts takes the goniometer
+  readings; 3 volunteers (at least 81 clips).
 - **D4 — After the results.** The licence route: an Ultralytics Enterprise licence (price on request), a licensed
   reseller, or the best Apache-licensed engine if it is within the decision margin of YOLO.
+
+## Found While Writing the Convention Table
+
+Three movements can never count a rep with their current `config.yaml` thresholds, whichever engine measures them:
+hip abduction, seated hip flexion and seated trunk flexion (issue #119, with the geometry check). This does not
+change this feature: their clips are still recorded, since the labels are ground truth either way, and their
+thresholds are fixed in #119's own change, not here (thresholds are out of scope below). Until then their rep
+counts are reported but left out of the engine decision; their end-range angles still count (`analysis-plan.md`,
+Amendment 1).
 
 ## Success Criteria *(mandatory)*
 
