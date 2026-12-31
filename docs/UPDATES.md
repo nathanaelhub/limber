@@ -16,6 +16,23 @@ Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset 
 
 ---
 
+## Update 25 — 2026-12-30 — The Clinic Model Follows the Patient
+
+Feature spec: `specs/022-pose-engines/` (Story 2, FR-004). Local installs only. No reset needed. Reinstall the
+requirements once (`pip install -r requirements.txt`) for the new `lap` package that tracking needs.
+
+- **One person, the whole clip**: video analysis with the clinic model now follows one person with Ultralytics
+  tracking (ByteTrack). The patient is the person nearest the camera for longest (the largest box over the clip),
+  so someone walking past, even close to the camera, does not take over the count.
+- **The note**: if someone else is in view for at least a tenth of the clip, the session says "Someone else was in
+  the video; Limber followed the person nearest the camera."
+- **Browser pose** finds one person and cannot tell whether anyone else was there; its sessions record the lock as
+  unavailable and never show the note.
+- **Checked** on a made-up two-person clip (the squat demo with a push-up clip pasted in for the middle third): the
+  patient was followed in 111 of 111 frames, 4 reps. Single-person clips give the same numbers as before.
+
+---
+
 ## Update 24 — 2026-12-30 — The Clinic Model Gives the Full Video Session
 
 Feature spec: `specs/022-pose-engines/` (Story 1, FR-001 to FR-003). Local installs only; the hosted demo is

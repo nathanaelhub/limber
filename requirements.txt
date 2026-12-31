@@ -21,6 +21,10 @@
 # Includes YOLO11 models and AIGym solution
 ultralytics>=8.3.0
 
+# lap - the assignment solver Ultralytics' ByteTrack needs to follow one person through a clip (spec 022, FR-004).
+# Listed so a clinic install never has Ultralytics install it at run time.
+lap>=0.5.12
+
 # OpenCV - Video processing, image manipulation, visualization
 # opencv-python includes GUI support (highgui) for display windows
 opencv-python>=4.8.0
