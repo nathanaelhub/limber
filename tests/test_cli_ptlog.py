@@ -599,3 +599,32 @@ class TestExerciseThresholdsAndHistory:
         assert len(inst) == 1 and "installation | Adherence" in inst[0]
         d = json.loads(run_cli(cli_env, "review", "thresholds", "P-017", "--history", "--json").stdout)
         assert d[0]["key"] == "rom_regression" and d[0]["new_value"] is None and d[0]["old_value"] == 5
+
+
+def test_one_export_stamps_both_files_alike_even_when_the_clock_ticks(tmp_db, tmp_path, monkeypatch, capsys):
+    """Issue #136: "review export --format all" took the time once per file, so a second passing between the two
+    gave one export two stamps (and made the test above fail now and then)."""
+    import argparse
+    from datetime import datetime as real_datetime
+    from interfaces import cli
+    from src.ptlog import exports
+
+    seed_review_history(tmp_db)
+
+    class Ticking(real_datetime):
+        calls = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            cls.calls += 1
+            return real_datetime(2026, 12, 31, 23, 59, 58) + timedelta(seconds=cls.calls)
+
+    monkeypatch.setattr(exports, "datetime", Ticking)            # any time the export takes for itself ticks on
+    monkeypatch.setenv("PTASSIST_DB", str(tmp_db))
+    out_dir = tmp_path / "rev"
+    args = argparse.Namespace(review_cmd="export", patient="P-017", period="all", format="all", out=str(out_dir))
+    assert cli.cmd_review(args) == 0
+    names = sorted(p.name for p in out_dir.iterdir())
+    assert len(names) == 2 and names[0].endswith(".csv") and names[1].endswith(".txt")
+    assert names[0].rsplit(".", 1)[0] == names[1].rsplit(".", 1)[0]          # one export, one stamp
+    assert all(str(out_dir / n) in capsys.readouterr().out for n in names)
