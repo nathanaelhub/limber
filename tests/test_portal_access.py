@@ -80,18 +80,38 @@ class TestLimiter:
         fake_clock.advance(16 * 60)
         assert lim.retry_after("c1") == 0
 
-    def test_success_clears_and_the_global_breaker_trips(self, fake_clock):
+    def test_success_clears_and_the_access_code_breaker_trips(self, fake_clock):
         lim = access.LoginLimiter(clock=fake_clock)
         for _ in range(4):
             lim.failure("c1")
         lim.success("c1")
         lim.failure("c1")
         assert lim.retry_after("c1") == 0
-        for i in range(30):
+        for i in range(30):                                 # failures under other keys pause nobody (spec 024, FR-003)
             lim.failure(f"bot{i}")
-        assert lim.retry_after("someone-new") > 0
+        assert lim.retry_after("someone-new") == 0 and lim.door_wait() == 0
+        for _ in range(30):                                 # thirty failed access codes in a minute do: that door only
+            lim.door_failure()
+        assert lim.door_wait() > 0 and lim.retry_after("someone-new") == 0
         fake_clock.advance(61)
-        assert lim.retry_after("someone-new") == 0
+        assert lim.door_wait() == 0
+
+    def test_a_key_can_have_its_own_limit(self, fake_clock):
+        lim = access.LoginLimiter(clock=fake_clock)
+        for _ in range(19):
+            lim.failure("user:x", limit=20)
+        assert lim.retry_after("user:x") == 0
+        lim.failure("user:x", limit=20)
+        assert lim.retry_after("user:x") == 60
+
+    def test_keys_with_no_recent_failure_are_dropped_when_there_are_many(self, fake_clock):
+        lim = access.LoginLimiter(clock=fake_clock)
+        lim.PRUNE_ABOVE = 50
+        for i in range(50):
+            lim.failure(f"typed-{i}")
+        fake_clock.advance(16 * 60)
+        lim.failure("one-more")
+        assert set(lim._failures) == {"one-more"}
 
 
 class TestIssueAndSignIn:

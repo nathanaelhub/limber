@@ -137,9 +137,10 @@ class TestFrontPage:
         assert m, url
         with SessionStore(db).open() as s:
             assert admin.redeem_pass(s, m.group(1)) and admin.redeem_pass(s, m.group(1)) is None
-        assert "set-cookie" not in r.headers                         # the portal itself holds no therapist session
+        # The portal itself holds no therapist session: the only cookie is the known-device one (spec 024, FR-002).
+        assert [c.split("=")[0] for c in r.headers.get_list("set-cookie")] == ["limber_known"]
 
-    def test_wrong_password_is_generic_and_shares_the_limits(self, client):
+    def test_wrong_password_is_generic_and_each_door_has_its_own_limit(self, client):
         c, db = client
         with SessionStore(db).open() as s:
             admin.set_password(s, PASSWORD)
@@ -148,7 +149,8 @@ class TestFrontPage:
         for _ in range(4):
             admin_login(c, "not the password!")
         assert admin_login(c, PASSWORD).status_code == 429
-        assert c.post("/api/login", json={"code": "0000-0000-0000"}, headers={"Origin": ORIGIN}).status_code == 429
+        # Spec 024, FR-003: wrong passwords hold back that username from that address, not the access-code door.
+        assert c.post("/api/login", json={"code": "0000-0000-0000"}, headers={"Origin": ORIGIN}).status_code == 401
         assert c.post("/api/admin/login", json={"password": PASSWORD}, headers={"Origin": "https://evil.example"}).status_code == 403
 
 

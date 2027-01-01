@@ -48,7 +48,7 @@ from src.assist import assistant, config as ai_config  # noqa: E402
 from src.clinic.inbox import NotYours  # noqa: E402
 from src.media import files as media_files  # noqa: E402
 from src.portal import messages as ptmessages, plans as ptplans  # noqa: E402
-from src.portal import access, accounts as ptaccounts, admin, attachments  # noqa: E402
+from src.portal import access, accounts as ptaccounts, admin, attachments, devices  # noqa: E402
 from src.ptlog.models import (Account, PatientNotFoundError, PlanNotFound, PTLogError,  # noqa: E402
                               SessionNotFoundError)
 from src.ptlog.store import SessionStore, default_db_path  # noqa: E402
@@ -116,6 +116,13 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
 
     def set_cookie(response: Response, token: str) -> None:
         response.set_cookie(signin.COOKIE, token, max_age=signin.LIFETIME_SECONDS, path=PREFIX, httponly=True,
+                            samesite="strict", secure=secure_cookie)
+
+    def remember_device(response: Response, request: Request, account_id: int) -> None:
+        """This browser has signed in to this account: it is held back only by its own wrong passwords from now
+        on (spec 024, FR-002). The cookie is shared with the front page's doors, so its path is the whole site."""
+        value = devices.remember(key, request.cookies.get(devices.COOKIE), account_id, clock())
+        response.set_cookie(devices.COOKIE, value, max_age=devices.max_age(), path="/", httponly=True,
                             samesite="strict", secure=secure_cookie)
 
     def html(text: str, status: int = 200) -> HTMLResponse:
@@ -228,7 +235,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         try:
             token = admin.sign_in(ctx.store, password if isinstance(password, str) else None,
                                   client_of(ctx.request), limiter, clock=clock,
-                                  username=username if isinstance(username, str) else None)
+                                  username=username if isinstance(username, str) else None,
+                                  known=devices.known(key, ctx.request.cookies.get(devices.COOKIE), clock()))
         except admin.NotConfigured as missing:
             return json_response({"error": str(missing)}, 409)
         except access.LockedOut as locked:
@@ -240,6 +248,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         target = signin.safe_next(body.get("next") if isinstance(body.get("next"), str) else None)
         response = json_response({"redirect": target or nav.home(account)})
         set_cookie(response, token)
+        remember_device(response, ctx.request, account.id)
         return response
 
     def logout(ctx: Ctx) -> Response:

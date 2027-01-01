@@ -37,7 +37,7 @@ from src.portal import pwa  # noqa: E402
 from src.ptlog import entries as entry_rules  # noqa: E402
 from src.media import files as media_files  # noqa: E402
 from src.media.probe import MediaRejected  # noqa: E402
-from src.portal import access, accounts, admin, attachments, diary, frames, live, messages, plans, questionnaires, uploads, viewmodels, voice  # noqa: E402
+from src.portal import access, accounts, admin, attachments, devices, diary, frames, live, messages, plans, questionnaires, uploads, viewmodels, voice  # noqa: E402
 from src.ptlog import origin  # noqa: E402
 from src.assist import assistant as ai_assistant, coach as ai_coach, config as ai_config  # noqa: E402
 from src.ptlog.models import PlanArchived, PlanNotFound, PortalError, PTLogError  # noqa: E402
@@ -86,6 +86,15 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     def check_post(request: Request, content_type: str = "application/json") -> Optional[JSONResponse]:
         return web_common.check_post(request, origins, content_type)
 
+    def known_devices(request: Request) -> set:
+        """The accounts this browser has signed in to before (spec 024, FR-002)."""
+        return devices.known(key, request.cookies.get(devices.COOKIE), clock())
+
+    def remember_device(response, request: Request, account_id: int) -> None:
+        value = devices.remember(key, request.cookies.get(devices.COOKIE), account_id, clock())
+        response.set_cookie(devices.COOKIE, value, max_age=devices.max_age(), path="/", httponly=True,
+                            samesite="strict", secure=secure_cookie)
+
     media_dir = db_path.parent / "media"
 
     # ------------------------------------------------------------------ API
@@ -103,13 +112,15 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         except ValueError:
             return _json({"error": "Send JSON."}, 400)
         client = client_of(request)
+        signed_in_account = None
         with open_store() as store:
             try:
                 if username is not None:                      # a patient account (feature 016)
                     device = False
                     token = accounts.patient_sign_in(store, username if isinstance(username, str) else None,
                                                      password if isinstance(password, str) else None, client,
-                                                     limiter, clock=clock)
+                                                     limiter, clock=clock, known=known_devices(request))
+                    signed_in_account = store.account_by_username(username.strip().lower())
                 else:
                     token = access.sign_in(store, key, code if isinstance(code, str) else None, client, limiter,
                                            clock=clock, device=device)
@@ -123,6 +134,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         lifetime = access.DEVICE_LIMIT if device else access.ABSOLUTE_LIMIT
         response.set_cookie(COOKIE, token, max_age=int(lifetime.total_seconds()), path="/",
                             httponly=True, samesite="strict", secure=secure_cookie)
+        if signed_in_account is not None:
+            remember_device(response, request, signed_in_account.id)
         return response
 
     def logout(request: Request):
@@ -670,7 +683,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         with open_store() as store:
             try:
                 who = admin.check_password(store, password if isinstance(password, str) else None, client_of(request),
-                                           limiter, username=username if isinstance(username, str) else None)
+                                           limiter, username=username if isinstance(username, str) else None,
+                                           known=known_devices(request))
                 a_pass = admin.issue_pass(store, who.id, clock=clock)
             except admin.NotConfigured as missing:
                 return _json({"error": str(missing)}, 409)
@@ -679,7 +693,9 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                              {"Retry-After": str(locked.retry_after)})
             except access.AccessDenied as denied:
                 return _json({"error": str(denied)}, 401)
-        return _json({"redirect": f"{therapist_url.rstrip('/')}/?pass={a_pass}"})
+        response = _json({"redirect": f"{therapist_url.rstrip('/')}/?pass={a_pass}"})
+        remember_device(response, request, who.id)
+        return response
 
     # ------------------------------------------------------------------ invitations and settings (feature 016)
 
@@ -719,10 +735,13 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
             except PTLogError as err:
                 return _bad(err)
         if account.role != "patient":
-            return _json({"redirect": f"{therapist_url.rstrip('/')}/?pass={a_pass}"})
+            response = _json({"redirect": f"{therapist_url.rstrip('/')}/?pass={a_pass}"})
+            remember_device(response, request, account.id)           # the account was made on this device
+            return response
         response = _json({"redirect": "/today", "patient_id": account.patient_id})
         response.set_cookie(COOKIE, token, max_age=int(access.ABSOLUTE_LIMIT.total_seconds()), path="/",
                             httponly=True, samesite="strict", secure=secure_cookie)
+        remember_device(response, request, account.id)
         return response
 
     async def preferences(request: Request):
