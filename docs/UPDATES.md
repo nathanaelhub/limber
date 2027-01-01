@@ -2,20 +2,19 @@
 
 ---
 
-## Update 23 — 2026-12-30 — Two Form Checks That Could Never Fire Are Gone
+## Update 28 — 2026-12-31 — A Security Policy and a Dependency Audit
 
-Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset needed; no score changes.
+Issue #133. Nothing changes in the app.
 
-- **Removed**: the knee hyperextension warning (above 185°) and the push-up "hips sag" warning (above 190°). The
-  engine's joint angle runs from 0° to 180°, so neither could ever appear. Seeing hyperextension or a sagging hip
-  needs a signed angle, which is a later spec if a PT asks for it.
-- **Unchanged**: every form score. The passing checks beside them stay, so the average comes out the same (checked
-  on the G2 clips: identical numbers).
-- **Settings**: `confidence_threshold` and `smoothing_window` in `config.yaml` are now read (they were ignored).
-  The defaults are the values the engine always used, 0.3 and 5.
-
----
-
+- **`SECURITY.md`**: what Limber may be used for today (demonstration and consented study use, not real clinic
+  patients), how to report a vulnerability privately, and what is in scope.
+- **Every CI run audits the dependencies** against known vulnerabilities, both everything installed for the tests
+  and the hosted demo's own list. The first audit came back clear, so a finding now blocks the merge until the
+  package is updated or the advisory is listed with the reason it does not apply.
+- **Pillow's minimum version is now 13.0.0.** Pillow decodes the photos patients upload, and 12.x has about 40
+  advisories fixed in 13.0.0. **Local installs: run `pip install -r requirements.txt` once** to pick it up.
+- **On GitHub**: dependency alerts and private vulnerability reporting are on. Secret scanning and push protection
+  already were.
 ## Update 27 — 2026-12-31 — Identifying Details Stay Out of the AI
 
 Feature spec: `specs/018-ai-assistant/` (FR-006, issue #130). No reset needed.
@@ -99,6 +98,20 @@ unchanged. No reset needed.
 - **Same numbers**: on the G2 clips the clinic model's reps, range of motion and form scores are unchanged.
 - **Trends**: clinic-model videos keep the clinic's origin, so they stay in the same trend as before; browser pose
   keeps its own.
+
+---
+
+## Update 23 — 2026-12-30 — Two Form Checks That Could Never Fire Are Gone
+
+Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset needed; no score changes.
+
+- **Removed**: the knee hyperextension warning (above 185°) and the push-up "hips sag" warning (above 190°). The
+  engine's joint angle runs from 0° to 180°, so neither could ever appear. Seeing hyperextension or a sagging hip
+  needs a signed angle, which is a later spec if a PT asks for it.
+- **Unchanged**: every form score. The passing checks beside them stay, so the average comes out the same (checked
+  on the G2 clips: identical numbers).
+- **Settings**: `confidence_threshold` and `smoothing_window` in `config.yaml` are now read (they were ignored).
+  The defaults are the values the engine always used, 0.3 and 5.
 
 ---
 
