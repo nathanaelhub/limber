@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from src.portal import admin
 from src.ptlog.models import Account
@@ -25,15 +25,22 @@ NEEDS = ("public", "any", "therapist", "admin")
 LIFETIME_SECONDS = int(admin.SIGN_IN_LIFETIME.total_seconds())
 
 
+def check(store: SessionStore, token: Optional[str], clock: Callable[[], datetime] = datetime.now,
+          active: bool = True) -> Tuple[Optional[Account], bool]:
+    """(the active staff account this cookie signs in, or None; whether this check just ended the sign-in for
+    being idle). `active` is False for a page's own background check, which is not activity (spec 024, FR-005)."""
+    if not token or not isinstance(token, str) or len(token) > 200:
+        return None, False
+    account, ended = admin.sign_in_state(store, token, clock, active)
+    if account is None or account.status != "active" or account.role not in admin.STAFF:
+        return None, ended == "idle"
+    return account, False
+
+
 def account_for(store: SessionStore, token: Optional[str],
                 clock: Callable[[], datetime] = datetime.now) -> Optional[Account]:
-    """The active staff account this cookie signs in, or None."""
-    if not token or not isinstance(token, str) or len(token) > 200:
-        return None
-    account = admin.signed_in(store, token, clock)
-    if account is None or account.status != "active" or account.role not in admin.STAFF:
-        return None
-    return account
+    """The active staff account this cookie signs in, or None. Asking counts as activity."""
+    return check(store, token, clock)[0]
 
 
 def require(account: Optional[Account], need: str) -> Optional[int]:

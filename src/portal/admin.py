@@ -11,7 +11,7 @@ about web frameworks.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Callable, List, Optional, Set
+from typing import Callable, List, Optional, Set, Tuple
 
 from src.portal import accounts
 from src.portal.access import DENIED_ADMIN_MESSAGE, AccessDenied, LockedOut, LoginLimiter, token_hash
@@ -21,6 +21,11 @@ from src.ptlog.store import SessionStore, _ts_key
 MIN_LENGTH, MAX_LENGTH = accounts.MIN_PASSWORD, accounts.MAX_PASSWORD
 PASS_LIFETIME = timedelta(seconds=60)
 SIGN_IN_LIFETIME = timedelta(hours=8)
+# Spec 024, FR-005: a staff sign-in ends after this long without activity. The time of last activity is saved at
+# most once a minute: each save is a write, and a round trip to Turso on the hosted demo.
+IDLE_LIMIT = timedelta(minutes=30)
+TOUCH_INTERVAL = timedelta(minutes=1)
+IDLE_MESSAGE = "You were signed out after 30 minutes without activity."
 STAFF = ("admin", "therapist")
 
 
@@ -94,17 +99,35 @@ def _new_token(store: SessionStore, kind: str, lifetime: timedelta, account_id: 
     return token
 
 
-def _valid(store: SessionStore, token: Optional[str], kind: str, clock: Callable[[], datetime]) -> Optional[Account]:
+def _state(store: SessionStore, token: Optional[str], kind: str, clock: Callable[[], datetime],
+           active: bool = True) -> Tuple[Optional[Account], Optional[str]]:
+    """(the account, None) while the token holds; (None, "idle") on the check that ends a sign-in for being idle;
+    (None, None) for anything else that is not a live token. `active` is False for a page's own background check,
+    which must not count as activity: it can end an idle sign-in but never extends one."""
     if not token or not isinstance(token, str):
-        return None
-    row = store.admin_token_get(token_hash(token))
+        return None, None
+    hashed = token_hash(token)
+    row = store.admin_token_get(hashed)
     if row is None or row[0] != kind:
-        return None
+        return None, None
+    now = clock()
     account = store.account_get(row[2])
-    if _ts_key(row[1]) <= _ts_key(clock().isoformat()) or account is None or account.status != "active":
-        store.admin_token_delete(token_hash(token))
-        return None
-    return account
+    if _ts_key(row[1]) <= _ts_key(now.isoformat()) or account is None or account.status != "active":
+        store.admin_token_delete(hashed)
+        return None, None
+    if kind == "signin":
+        seen = datetime.fromisoformat(row[3]) if row[3] else None
+        if seen is not None and now - seen > IDLE_LIMIT:
+            store.admin_token_delete(hashed)
+            store.admin_audit_add("idle_signout", None, account.id)
+            return None, "idle"
+        if active and (seen is None or now - seen >= TOUCH_INTERVAL):
+            store.admin_token_touch(hashed, now)
+    return account, None
+
+
+def _valid(store: SessionStore, token: Optional[str], kind: str, clock: Callable[[], datetime]) -> Optional[Account]:
+    return _state(store, token, kind, clock)[0]
 
 
 def issue_pass(store: SessionStore, account_id: Optional[int] = None,
@@ -131,8 +154,15 @@ def sign_in(store: SessionStore, password: Optional[str], client: str, limiter: 
 
 
 def signed_in(store: SessionStore, token: Optional[str], clock: Callable[[], datetime] = datetime.now) -> Optional[Account]:
-    """The signed-in staff account for this token, or None."""
+    """The signed-in staff account for this token, or None. Asking counts as activity."""
     return _valid(store, token, "signin", clock)
+
+
+def sign_in_state(store: SessionStore, token: Optional[str], clock: Callable[[], datetime] = datetime.now,
+                  active: bool = True) -> Tuple[Optional[Account], Optional[str]]:
+    """(the account, None), or (None, "idle") when this very check ended the sign-in for being idle, so the
+    person can be told why (spec 024, FR-006)."""
+    return _state(store, token, "signin", clock, active)
 
 
 def sign_out(store: SessionStore, token: Optional[str], client: Optional[str] = None) -> None:

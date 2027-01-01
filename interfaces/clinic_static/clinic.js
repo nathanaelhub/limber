@@ -15,7 +15,8 @@
     try { data = await response.json(); } catch (_) { /* not JSON */ }
     if (response.status === 401 && data.signed_out) {
       const here = location.pathname + location.search;
-      location.assign(BASE + "/signin?next=" + encodeURIComponent(here));
+      // "idle": signed out for 30 minutes without activity; the sign-in page says so (spec 024).
+      location.assign(BASE + "/signin?next=" + encodeURIComponent(here) + (data.idle ? "&idle=1" : ""));
       throw new Error("signed out");
     }
     if (!response.ok) throw Object.assign(new Error(data.error || "That did not work. Try again."), { data });

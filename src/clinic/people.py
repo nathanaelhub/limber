@@ -114,6 +114,7 @@ _ACCOUNT_EVENTS = {
 }
 _SIGNIN_EVENTS = {
     "login_ok": "Signed in", "login_failed": "Sign-in failed", "locked_out": "Locked out after failed sign-ins",
+    "idle_signout": "Signed out after 30 minutes without activity",
     "logout": "Signed out", "password_set": "Installation password set", "password_cleared": "Installation password cleared",
 }
 
