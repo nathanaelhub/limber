@@ -76,6 +76,27 @@ def patient_ids(store: SessionStore, actor: Account) -> List[Tuple[str, str]]:
         return [(p.id, names.get(store.caseload_of(p.id), "nobody")) for p in store.list_patients() if not p.is_builtin]
 
 
+def archived(store: SessionStore, actor: Account) -> List[dict]:
+    """Archived patients for the admin: the code, when, and the names of who archived and whose caseload. No
+    clinical field (spec 024, Story 4)."""
+    _require_admin(actor)
+    names = {a.id: a.display_name or a.username for a in store.account_list()}
+    return [{"id": r["id"], "when": (r["archived_at"] or "")[:16].replace("T", " "),
+             "by": names.get(r["archived_by"], "the command line" if r["archived_by"] is None else "a removed account"),
+             "therapist": names.get(r["therapist_id"], "nobody")} for r in store.archived_patients()]
+
+
+def restore(store: SessionStore, actor: Account, patient_id: str) -> None:
+    _require_admin(actor)
+    store.restore_patient(patient_id, actor.id)
+
+
+def erase(store: SessionStore, actor: Account, patient_id: str):
+    """Remove an archived patient's clinical data for good; the audit trail stays. Admins only."""
+    _require_admin(actor)
+    return store.erase_patient(patient_id, actor.id)
+
+
 def invite(store: SessionStore, actor: Account, role: str, therapist_id, patient_id, make_admin: bool,
            clock=datetime.now):
     with _every_patient(store):
@@ -112,6 +133,7 @@ _ACCOUNT_EVENTS = {
     "account_created": "Account created", "invite_created": "Invite created", "invite_used": "Invite used",
     "invite_revoked": "Invite revoked", "account_disabled": "Account disabled", "account_enabled": "Account re-enabled",
     "patient_reassigned": "Patient moved to another therapist", "prefs_changed": "Settings changed",
+    "patient_archived": "Patient archived", "patient_restored": "Patient restored", "patient_erased": "Patient erased",
 }
 _SIGNIN_EVENTS = {
     "login_ok": "Signed in", "login_failed": "Sign-in failed", "locked_out": "Locked out after failed sign-ins",

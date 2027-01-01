@@ -77,23 +77,41 @@ class TestPatientsCommands:
 
     def test_delete_builtin_refused(self, cli_env):
         r = run_cli(cli_env, "patients", "delete", "unassigned", "--yes")
-        assert r.returncode == 1 and "The built-in 'unassigned' patient cannot be deleted" in out(r)
+        assert r.returncode == 1 and "The built-in 'unassigned' patient cannot be archived" in out(r)
 
-    def test_delete_prompt_declined_deletes_nothing(self, cli_env):
+    def test_delete_prompt_declined_changes_nothing(self, cli_env):
         run_cli(cli_env, "patients", "add", "P-017")
         seed_session(cli_env, "P-017")
         r = run_cli(cli_env, "patients", "delete", "P-017", stdin="n\n")
-        assert r.returncode == 0 and "Delete patient P-017 and 1 sessions? [y/N]" in r.stdout
+        assert r.returncode == 0 and "Archive patient P-017 and hide its 1 sessions? Nothing is removed. [y/N]" in r.stdout
         rows = json.loads(run_cli(cli_env, "patients", "list", "--json").stdout)
         assert any(p["id"] == "P-017" for p in rows)
 
-    def test_delete_yes(self, cli_env):
+    def test_delete_archives_and_restore_and_erase_follow(self, cli_env):
+        """Spec 024, Story 4: delete hides and removes nothing; restore brings it back; erase is for good."""
         run_cli(cli_env, "patients", "add", "P-017")
         seed_session(cli_env, "P-017")
         r = run_cli(cli_env, "patients", "delete", "P-017", "--yes")
-        assert r.returncode == 0 and "Deleted patient P-017" in out(r) and "1 session" in out(r)
+        assert r.returncode == 0 and "Archived patient P-017 with 1 sessions. Nothing was removed." in out(r)
         rows = json.loads(run_cli(cli_env, "patients", "list", "--json").stdout)
         assert not any(p["id"] == "P-017" for p in rows)
+        assert "P-017" in run_cli(cli_env, "patients", "archived").stdout
+        r = run_cli(cli_env, "patients", "erase", "P-018", "--yes")
+        assert r.returncode == 1 and "No archived patient" in out(r)
+        r = run_cli(cli_env, "patients", "restore", "P-017")
+        assert r.returncode == 0 and "Restored patient P-017" in out(r)
+        rows = json.loads(run_cli(cli_env, "patients", "list", "--json").stdout)
+        assert [p["session_count"] for p in rows if p["id"] == "P-017"] == [1]
+        r = run_cli(cli_env, "patients", "erase", "P-017", "--yes")
+        assert r.returncode == 1 and "Archive P-017 first" in out(r)                 # never straight to erase
+        run_cli(cli_env, "patients", "delete", "P-017", "--yes")
+        r = run_cli(cli_env, "patients", "erase", "P-017", stdin="n\n")
+        assert r.returncode == 0 and "Cancelled; nothing erased" in out(r)
+        r = run_cli(cli_env, "patients", "erase", "P-017", "--yes")
+        assert r.returncode == 0 and "Erased patient P-017: 1 sessions" in out(r)
+        assert "No archived patients" in out(run_cli(cli_env, "patients", "archived"))
+        r = run_cli(cli_env, "patients", "add", "P-017")
+        assert r.returncode == 1 and "already in use" in out(r)                      # the code is never reused
 
     def test_reassign(self, cli_env):
         run_cli(cli_env, "patients", "add", "P-017", "--label", "Post-op knee")

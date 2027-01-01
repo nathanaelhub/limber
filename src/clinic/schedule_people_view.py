@@ -65,7 +65,7 @@ def schedule(groups: dict, zone: str) -> str:
 
 
 def people(me: Account, staff: List[dict], patients: List[dict], invites: List[dict], therapists: List[Account],
-           patient_ids: List[tuple], now: datetime) -> str:
+           patient_ids: List[tuple], now: datetime, archived: List[dict] = ()) -> str:
     waiting = len(invites)
     head = ('<div class="page-head"><div class="stack tight"><h1>People</h1>'
             f'<p class="dim">{len(staff)} staff account{"s" if len(staff) != 1 else ""} · {waiting} invite'
@@ -124,8 +124,32 @@ def people(me: Account, staff: List[dict], patients: List[dict], invites: List[d
                        + select("Patient", "patient_id", [(pid, f"{pid} (now {who})") for pid, who in patient_ids],
                                 cls="w-wide") + select("To therapist", "therapist_id", tlist, cls="w-wide") + "</div>",
                        "Move patient", confirm="Move this patient? Only the new therapist will see them."))
+    gone = ""
+    if archived:                                          # spec 024, Story 4: restore, or erase for good
+        rows_html = "".join(
+            f'<tr><td class="strong">{_e(a["id"])}</td><td class="num">{_e(a["when"])}</td><td>{_e(a["by"])}</td>'
+            f'<td>{_e(a["therapist"])}</td><td><div class="rowflex">'
+            + form(f'/api/people/patients/{a["id"]}/restore', "", "Restore", cls="inline-form", quiet=True,
+                   confirm=f'Restore {a["id"]}? They go back to {a["therapist"]} with every record. They will need a '
+                           'new access code.')
+            + '<details class="edit"><summary class="btn quiet small">Erase</summary>'
+            + form(f'/api/people/patients/{a["id"]}/erase',
+                   field(f'Type {a["id"]} to confirm', "confirm", "", extra=' autocomplete="off"'),
+                   f'Erase {a["id"]} for good', cls="stack danger-zone", result=True,
+                   confirm=f'Erase {a["id"]}? Their sessions, messages, files and logs are removed for good. '
+                           'This cannot be undone.')
+            + '</details></div></td></tr>' for a in archived)
+        gone = section("Archived patients",
+                       '<p class="small dim">Archived patients are hidden from everyone and nothing of theirs has been '
+                       'removed. Restore puts a patient back as they were. Erase removes their sessions, messages, '
+                       'files and logs for good, and keeps the record of who opened them. The patient code is never '
+                       'used again. Nothing is erased unless you do it here.</p>'
+                       '<div class="scroll" tabindex="0" role="region" aria-label="Table, scrolls sideways when wide">'
+                       '<table class="table"><thead><tr><th scope="col">Patient</th><th scope="col">Archived</th>'
+                       '<th scope="col">By</th><th scope="col">Therapist</th><th scope="col"><span class="vh">Actions'
+                       f'</span></th></tr></thead><tbody>{rows_html}</tbody></table></div>')
     return (head + section("Staff", staff_html) + section("Invites waiting", invites_html)
-            + section("Patients with a username", pat_html) + move)
+            + section("Patients with a username", pat_html) + move + gone)
 
 
 def history(data: dict) -> str:

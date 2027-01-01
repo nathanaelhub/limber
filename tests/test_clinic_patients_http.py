@@ -51,8 +51,8 @@ def test_label_notes_and_delete(world):
     c, db, clock = world
     assert post(c, "/P-001/details", {"label": "Knee", "notes": "Prefers mornings"}).status_code == 200
     assert "Prefers mornings" in c.get("/therapist/patients/P-001/details").text
-    assert post(c, "/P-001/delete", {"confirm": "P-01"}).status_code == 400
-    assert post(c, "/P-001/delete", {"confirm": "P-001"}).json() == {"redirect": "/therapist/patients"}
+    assert post(c, "/P-001/archive", {"confirm": "P-01"}).status_code == 400
+    assert post(c, "/P-001/archive", {"confirm": "P-001"}).json() == {"redirect": "/therapist/patients"}
     with store(db, clock) as s:
         assert s.get_patient("P-001") is None
 
@@ -137,7 +137,7 @@ def test_discharge_and_reactivate(world):
 def test_the_builtin_patient_has_no_page(world):
     c, _, _ = world
     assert c.get("/therapist/patients/unassigned").status_code == 404
-    assert post(c, "/unassigned/delete", {"confirm": "unassigned"}).status_code == 404
+    assert post(c, "/unassigned/archive", {"confirm": "unassigned"}).status_code == 404
 
 
 def test_another_caseload_is_not_found(world):
@@ -145,7 +145,7 @@ def test_another_caseload_is_not_found(world):
     c.post("/therapist/api/logout", json={}, headers=H)
     sign_in(c, "rivera")
     assert c.get("/therapist/patients/P-001").status_code == 404
-    assert post(c, "/P-001/delete", {"confirm": "P-001"}).status_code == 404
+    assert post(c, "/P-001/archive", {"confirm": "P-001"}).status_code == 404
     with store(db, clock) as s:
         their_plan = s.plans("P-001")[0].id
     assert post(c, f"/P-002/plans/{their_plan}/complete").status_code == 404   # rivera's patient, not their plan

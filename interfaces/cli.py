@@ -354,19 +354,42 @@ def cmd_patients(args):
                 p = store.update_patient(args.id, label=args.label, notes=args.notes)
                 print_success(f"Updated patient {p.id}")
             elif sub == "delete":
+                # Spec 024, Story 4: delete archives. Nothing is removed until `patients erase`.
                 p = store.get_patient(args.id)
                 if p is None:
                     raise PatientNotFoundError(f"Patient '{args.id}' not found")
                 if p.is_builtin:
-                    raise BuiltinPatientError("The built-in 'unassigned' patient cannot be deleted")
+                    raise BuiltinPatientError("The built-in 'unassigned' patient cannot be archived")
                 if not args.yes:
-                    answer = input(f"Delete patient {p.id} and {p.session_count} sessions? [y/N] ")
+                    answer = input(f"Archive patient {p.id} and hide its {p.session_count} sessions? "
+                                   "Nothing is removed. [y/N] ")
                     if answer.strip().lower() not in ("y", "yes"):
-                        print_info("Cancelled; nothing deleted")
+                        print_info("Cancelled; nothing changed")
                         return 0
-                report = store.delete_patient(p.id)
-                print_success(f"Deleted patient {report.patient_id}: {report.sessions} sessions, "
-                              f"{report.events} events, {report.export_files} export files removed")
+                store.archive_patient(p.id)
+                print_success(f"Archived patient {p.id} with {p.session_count} sessions. Nothing was removed.")
+                print_info(f"Put it back with: patients restore {p.id}. Remove it for good with: patients erase {p.id}")
+            elif sub == "archived":
+                rows = store.archived_patients()
+                if not rows:
+                    print_info("No archived patients")
+                for r in rows:
+                    print(f"{r['id']:<20} archived {(r['archived_at'] or '')[:16].replace('T', ' ')}")
+            elif sub == "restore":
+                store.restore_patient(args.id)
+                print_success(f"Restored patient {args.id} with every record. Their access code stays revoked: "
+                              "issue a new one.")
+            elif sub == "erase":
+                if not args.yes:
+                    answer = input(f"Erase patient {args.id} for good? Their sessions, messages, files and logs are "
+                                   "removed and cannot be brought back. The record of who opened them is kept. [y/N] ")
+                    if answer.strip().lower() not in ("y", "yes"):
+                        print_info("Cancelled; nothing erased")
+                        return 0
+                report = store.erase_patient(args.id)
+                print_success(f"Erased patient {report.patient_id}: {report.sessions} sessions, "
+                              f"{report.events} events, {report.export_files} export files removed. "
+                              "The code is never used again.")
             elif sub == "reassign":
                 store.reassign_session(args.session_id, args.to)
                 print_success(f"Reassigned session {args.session_id} to {args.to}")
@@ -1336,9 +1359,15 @@ Examples:
     pe.add_argument("id")
     pe.add_argument("--label", default=None)
     pe.add_argument("--notes", default=None)
-    pd_ = patients_sub.add_parser("delete", help="Delete a patient and all their sessions")
+    pd_ = patients_sub.add_parser("delete", help="Archive a patient: hidden everywhere, nothing removed")
     pd_.add_argument("id")
     pd_.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
+    patients_sub.add_parser("archived", help="List archived patients")
+    prs = patients_sub.add_parser("restore", help="Put an archived patient back with every record")
+    prs.add_argument("id")
+    per = patients_sub.add_parser("erase", help="Remove an archived patient's records for good; the audit trail stays")
+    per.add_argument("id")
+    per.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
     pr = patients_sub.add_parser("reassign", help="Move a session to another patient")
     pr.add_argument("session_id", type=int)
     pr.add_argument("--to", required=True, help="Target patient ID")
