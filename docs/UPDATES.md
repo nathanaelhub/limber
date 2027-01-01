@@ -2,20 +2,6 @@
 
 ---
 
-## Update 23 — 2026-12-30 — Two Form Checks That Could Never Fire Are Gone
-
-Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset needed; no score changes.
-
-- **Removed**: the knee hyperextension warning (above 185°) and the push-up "hips sag" warning (above 190°). The
-  engine's joint angle runs from 0° to 180°, so neither could ever appear. Seeing hyperextension or a sagging hip
-  needs a signed angle, which is a later spec if a PT asks for it.
-- **Unchanged**: every form score. The passing checks beside them stay, so the average comes out the same (checked
-  on the G2 clips: identical numbers).
-- **Settings**: `confidence_threshold` and `smoothing_window` in `config.yaml` are now read (they were ignored).
-  The defaults are the values the engine always used, 0.3 and 5.
-
----
-
 ## Update 28 — 2026-12-31 — A Security Policy and a Dependency Audit
 
 Issue #133. Nothing changes in the app.
@@ -111,6 +97,20 @@ unchanged. No reset needed.
 - **Same numbers**: on the G2 clips the clinic model's reps, range of motion and form scores are unchanged.
 - **Trends**: clinic-model videos keep the clinic's origin, so they stay in the same trend as before; browser pose
   keeps its own.
+
+---
+
+## Update 23 — 2026-12-30 — Two Form Checks That Could Never Fire Are Gone
+
+Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset needed; no score changes.
+
+- **Removed**: the knee hyperextension warning (above 185°) and the push-up "hips sag" warning (above 190°). The
+  engine's joint angle runs from 0° to 180°, so neither could ever appear. Seeing hyperextension or a sagging hip
+  needs a signed angle, which is a later spec if a PT asks for it.
+- **Unchanged**: every form score. The passing checks beside them stay, so the average comes out the same (checked
+  on the G2 clips: identical numbers).
+- **Settings**: `confidence_threshold` and `smoothing_window` in `config.yaml` are now read (they were ignored).
+  The defaults are the values the engine always used, 0.3 and 5.
 
 ---
 
