@@ -2321,6 +2321,28 @@ class SessionStore:
                                  f"OFFSET {int(offset)}").fetchall()
         return [{"at": r["at"], "event": r["event"], "actor": r["actor"], "subject": r["subject"]} for r in rows]
 
+    # who opened what (spec 024, Story 3): written by src/clinic/access_log.py. There is no update and no delete.
+
+    def record_view_add(self, account_id: int, patient_id: Optional[str], area: str, how: str) -> None:
+        self.conn.execute("INSERT INTO record_views (at, account_id, patient_id, area, how) VALUES (?, ?, ?, ?, ?)",
+                          (self._now(), int(account_id), patient_id, area, how))
+        self.conn.commit()
+
+    def record_view_last(self, account_id: int, patient_id: Optional[str], area: str, how: str) -> Optional[str]:
+        """When this person last did exactly this, or None."""
+        row = self.conn.execute(
+            "SELECT at FROM record_views WHERE account_id = ? AND patient_id IS ? AND area = ? AND how = ? "
+            "ORDER BY id DESC LIMIT 1", (int(account_id), patient_id, area, how)).fetchone()
+        return row[0] if row else None
+
+    def record_views(self, patient_id: Optional[str] = None, limit: int = 200, offset: int = 0) -> List[dict]:
+        """Newest first: one patient's rows, or everyone's. Not limited by who may see the patient: the rows are
+        for the patient's own therapist (who has just been checked) and for admins."""
+        where, args = ("WHERE patient_id = ?", [patient_id]) if patient_id is not None else ("", [])
+        rows = self.conn.execute(f"SELECT id, at, account_id, patient_id, area, how FROM record_views {where} "
+                                 f"ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", args).fetchall()
+        return [dict(r) for r in rows]
+
     # therapist sign-in tokens (feature 007, US6; per account since feature 016)
 
     def admin_token_add(self, token_hash: str, kind: str, expires_at: datetime, account_id: int) -> None:
