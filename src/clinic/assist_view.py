@@ -43,6 +43,15 @@ def cited(record_ids: List[str]) -> str:
     return "From: " + " · ".join(f"{RECORD_KINDS.get(i.split('-')[0], 'Record')} {i}" for i in record_ids)
 
 
+def left_out_line(count: int, of: str = "") -> str:
+    """"1 record was left out of this draft because it may identify the patient." Empty when nothing was."""
+    if not count:
+        return ""
+    one = count == 1
+    return (f"{count} record{'' if one else 's'} {'was' if one else 'were'} left out{' of ' + of if of else ''} "
+            f"because {'it' if one else 'they'} may identify the patient.")
+
+
 def summary_json(result, patient_id: str) -> dict:
     """What the page needs to draw a summary, or the notice for a state that isn't a summary."""
     if result.state != "ok":
@@ -53,7 +62,7 @@ def summary_json(result, patient_id: str) -> dict:
     return {"state": "ok", "window": result.window, "record_count": result.record_count, "dropped": result.dropped,
             "sections": [{"heading": c.heading, "text": c.text, "from": cited(c.record_ids)} for c in result.sections],
             "next_steps": [{"text": c.text, "from": cited(c.record_ids)} for c in result.next_steps],
-            "note": result.as_text()}
+            "left_out": left_out_line(result.left_out), "note": result.as_text()}
 
 
 def note_is_edited(body: str, original: Optional[str]) -> bool:

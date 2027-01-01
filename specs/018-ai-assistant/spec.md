@@ -173,6 +173,15 @@ Tasks and tests: `specs/018-ai-assistant/tasks.md`. Where the build differs from
   as every account field, because none of them is in the amendment's list of text records. Photos,
   documents, and recordings are named as sent, never included; the prompts say so, so a draft never claims
   one did not arrive.
+- **Text sent after the privacy warning (FR-006, issue #130, 31 December 2026)**: the writer of a message, a
+  note or a caption may send it after the warning that it looks identifying, so the record can hold such text. No
+  request may. Every piece of free text passes through `src/assist/screen.py` on its way into a request: a
+  message, a voice-note transcript, a check-in or logged-session note, and a plan title that trips the check are
+  replaced whole by "[left out: may identify the patient]", and a therapist's exercise note that trips it is not
+  sent. The record keeps its ID, date and scores. Catalogue exercise and program names, weekdays, and the months
+  that are not also given names are set aside first, so "On Monday my Hip Abduction felt easier" is read. A
+  draft answers only the waiting messages it could read and says how many records were left out; when it could
+  read none, no call is made. The check's limit is unchanged: a first name on its own is not found.
 - **Red flags (FR-005)**: the list is `src/assist/red_flags.txt`. A draft is withheld when any patient message
   since the therapist's last reply in that plan trips it, not only the last one. The notice quotes the words
   the patient wrote ("P-023 mentioned “had a fall”, “numb”").
@@ -222,6 +231,9 @@ Where the build differs from or adds to the text above:
   description, and whether it was done today. No logs, messages, notes, label, diagnosis, or account field.
   The spec's "the therapist's notes on each exercise" has no store yet; the catalogue's clinician notes are written
   for therapists and are not sent.
+- **An identifying question (issue #130)**: a question that trips the privacy check is not sent and, unlike every
+  other question, not kept: no turn is written, it uses none of the day's questions, and the patient is asked to
+  ask again without the detail. An emergency is still checked first.
 - **Dose check (edge case)**: every number in an answer must appear in the program or in the patient's question;
   otherwise the answer is replaced by the referral. An answer naming an exercise outside the program is treated
   the same way.

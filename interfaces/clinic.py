@@ -367,7 +367,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         from src.assist import assistant
         result = assistant.draft_reply(ctx.store, pid, plan.id if plan else None, account_id=ctx.account.id)
         if result.state == "ok":
-            return json_response({"state": "ok", "text": result.text})
+            note = assist_view.left_out_line(result.left_out, "this draft")          # issue #130
+            return json_response({"state": "ok", "text": result.text, **({"notice": note} if note else {})})
         return json_response({"state": result.state, "notice": clinic_inbox.DRAFT_NOTICES.get(
             result.state, clinic_inbox.DRAFT_NOTICES["unavailable"])})
 

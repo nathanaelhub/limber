@@ -27,6 +27,8 @@ DRAFT_NOTICES = {
     "off": "Weekly summaries and drafts are off for this patient.",
     "archived": "This plan is archived, so it takes no new replies.",
     "withheld": "This message may need a direct response, so no draft was made.",
+    "private": "No draft was made: the message may contain identifying details, so it was not sent to the AI. "
+               "Write the reply yourself.",
 }
 
 

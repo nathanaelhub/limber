@@ -188,3 +188,30 @@ def test_another_therapists_conversation_is_not_found(world):
     mid = _thread(db, clock)[0].id
     assert c.post(f"/therapist/api/inbox/P-002/messages/{mid}/remove", json={}, headers=H).status_code == 404
     assert not _thread(db, clock)[0].removed
+
+
+def test_a_draft_never_reads_a_message_sent_after_the_privacy_warning(world, monkeypatch):
+    """Issue #130: the message is kept for the therapist, but no request to the AI holds it; the page says so."""
+    import json as _json
+    from src.assist import assistant, client as aclient, config
+    c, plan, db, clock = world
+    monkeypatch.setattr(config, "available", lambda: True)
+    fake = aclient.FakeClient([])
+    monkeypatch.setattr(aclient, "make_client", lambda: fake)
+    with SessionStore(db, clock=clock).open() as store:
+        assistant.set_switch(store, "P-001", "summaries", True)
+        messages.send(store, "P-001", "therapist", "Some swelling is expected.", plan_id=plan)
+        messages.send(store, "P-001", "patient", "Call me on 615 555 0142, it is Kim Doe", confirm=True, plan_id=plan)
+    r = c.post("/therapist/api/inbox/P-001/draft", json={"plan_id": plan}, headers=H).json()
+    assert r["state"] == "private" and "identifying details" in r["notice"] and fake.bodies == []
+    with SessionStore(db, clock=clock).open() as store:
+        messages.send(store, "P-001", "patient", "Should I ice it tonight?", plan_id=plan)
+    fake.script.append(aclient.Reply("Yes, ten minutes is fine.", "end_turn", assistant.MODEL, 900, 40))
+    r = c.post("/therapist/api/inbox/P-001/draft", json={"plan_id": plan}, headers=H).json()
+    assert r == {"state": "ok", "text": "Yes, ten minutes is fine.",
+                 "notice": "1 record was left out of this draft because it may identify the patient."}
+    sent = _json.dumps(fake.bodies)
+    assert len(fake.bodies) == 1 and "615 555 0142" not in sent and "Kim Doe" not in sent
+    assert "Should I ice it tonight?" in sent
+    assert 'say(data.notice || "")' in c.get("/therapist/static/inbox.js").text      # the page shows the line
+    assert "data.left_out" in c.get("/therapist/static/summary.js").text
