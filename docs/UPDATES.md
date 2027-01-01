@@ -2,6 +2,26 @@
 
 ---
 
+## Update 29 — 2026-12-31 — Nobody Can Lock the Clinic Out of Signing In
+
+Feature spec: `specs/024-clinic-security/` (Story 1, FR-001 to FR-004). No reset needed.
+
+- **What was wrong**: 15 failed password attempts in a minute, from anywhere, made everyone wait to sign in.
+  Five wrong passwords for a username locked that username on every device.
+- **Now a wrong password is counted three ways**:
+  - for that username from that address: 5 in 15 minutes, then a wait of a minute that doubles;
+  - for that address, whatever the username: 30 in 15 minutes;
+  - for that username from every address together: 20 in 15 minutes.
+- **A device you have signed in from is only held back by its own wrong passwords.** After a correct sign-in the
+  browser keeps a "known device" cookie (`limber_known`, 90 days). It holds account numbers and a signature,
+  nothing about the person, and opens nothing without the password. So someone guessing at `therapist` from
+  elsewhere cannot lock the therapist out of the clinic laptop.
+- **No wrong password makes anyone else wait.** The wait for everyone is kept only for access-code guessing
+  (30 wrong codes in a minute), and only holds back access-code sign-ins.
+- **Each door has its own limit**: wrong passwords from an address no longer hold back access codes from it.
+
+---
+
 ## Update 28 — 2026-12-31 — A Security Policy and a Dependency Audit
 
 Issue #133. Nothing changes in the app.

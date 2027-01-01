@@ -11,7 +11,7 @@ about web frameworks.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Set
 
 from src.portal import accounts
 from src.portal.access import DENIED_ADMIN_MESSAGE, AccessDenied, LockedOut, LoginLimiter, token_hash
@@ -62,8 +62,9 @@ def verify_password(store: SessionStore, password: Optional[str]) -> bool:
 
 
 def check_password(store: SessionStore, password: Optional[str], client: str, limiter: LoginLimiter,
-                   username: Optional[str] = None) -> Account:
-    """The staff account signing in. Raise NotConfigured, LockedOut, or AccessDenied."""
+                   username: Optional[str] = None, known: Optional[Set[int]] = None) -> Account:
+    """The staff account signing in. Raise NotConfigured, LockedOut, or AccessDenied. `known`: the accounts this
+    browser has signed in to before (spec 024, FR-002)."""
     if not password_is_set(store):
         raise NotConfigured()
     if not username:
@@ -71,10 +72,10 @@ def check_password(store: SessionStore, password: Optional[str], client: str, li
         username = installation.username if installation and installation.has_password else "-"
     # Which account the attempt was for (021 N4): a known username's account, else "unknown username"; the typed
     # name itself is never stored, as it could be a mistyped password.
-    known = store.account_by_username(username.strip().lower()) if isinstance(username, str) and username.strip() else None
-    tried = known.id if known is not None else store.UNKNOWN_USERNAME
+    named = store.account_by_username(username.strip().lower()) if isinstance(username, str) and username.strip() else None
+    tried = named.id if named is not None else store.UNKNOWN_USERNAME
     try:
-        account = accounts.authenticate(store, username, password, client, limiter, roles=STAFF)
+        account = accounts.authenticate(store, username, password, client, limiter, roles=STAFF, known=known)
     except LockedOut:
         store.admin_audit_add("locked_out", client, tried)
         raise
@@ -123,8 +124,9 @@ def redeem_pass(store: SessionStore, a_pass: Optional[str], clock: Callable[[], 
 
 
 def sign_in(store: SessionStore, password: Optional[str], client: str, limiter: LoginLimiter,
-            clock: Callable[[], datetime] = datetime.now, username: Optional[str] = None) -> str:
-    account = check_password(store, password, client, limiter, username=username)
+            clock: Callable[[], datetime] = datetime.now, username: Optional[str] = None,
+            known: Optional[Set[int]] = None) -> str:
+    account = check_password(store, password, client, limiter, username=username, known=known)
     return _new_token(store, "signin", SIGN_IN_LIFETIME, account.id, clock)
 
 

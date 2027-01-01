@@ -120,19 +120,22 @@ def load_key(path: Path) -> bytes:
 # ----------------------------------------------------------------------------- login limiter
 
 class LoginLimiter:
-    """In-memory limits on failed sign-ins: per client (five per fifteen minutes, then a lock-out that
-    doubles with each further failure) and overall (thirty failures per minute pause everyone)."""
+    """In-memory limits on failed sign-ins. Each key (an address, an address with a username, a username) is held
+    after its limit of failures in fifteen minutes, for a minute that doubles with each further failure. The
+    pause for everyone is for the access-code door alone (spec 024, FR-003): thirty failed codes in a minute hold
+    back access-code sign-ins, and nothing else."""
 
     WINDOW = 15 * 60
     PER_CLIENT = 5
     BASE_LOCKOUT = 60
     GLOBAL_PER_MINUTE = 30
+    PRUNE_ABOVE = 5000          # keys held in memory before the ones with no recent failure are dropped
 
     def __init__(self, clock: Callable[[], datetime] = datetime.now):
         self.clock = clock
         self._failures: Dict[str, List[datetime]] = {}
         self._locked_until: Dict[str, datetime] = {}
-        self._all: List[datetime] = []
+        self._door: List[datetime] = []
 
     def _recent(self, client: str, now: datetime) -> List[datetime]:
         kept = [t for t in self._failures.get(client, []) if (now - t).total_seconds() < self.WINDOW]
@@ -143,38 +146,52 @@ class LoginLimiter:
         return kept
 
     def retry_after(self, client: str, store: Optional[SessionStore] = None) -> int:
-        """Seconds the client must wait; 0 when an attempt may be made. (`store` is used by RecordLoginLimiter.)"""
+        """Seconds this key must wait; 0 when an attempt may be made. (`store` is used by RecordLoginLimiter.)"""
         now = self.clock()
-        self._all = [t for t in self._all if (now - t).total_seconds() < 60]
-        waits = [0]
-        if len(self._all) >= self.GLOBAL_PER_MINUTE:
-            waits.append(math.ceil(60 - (now - self._all[0]).total_seconds()))
         until = self._locked_until.get(client)
-        if until is not None:
-            if until > now and self._recent(client, now):
-                waits.append(math.ceil((until - now).total_seconds()))
-            elif until <= now and not self._recent(client, now):
-                self._locked_until.pop(client, None)
-        return max(waits)
+        if until is None:
+            return 0
+        if until > now and self._recent(client, now):
+            return math.ceil((until - now).total_seconds())
+        if until <= now and not self._recent(client, now):
+            self._locked_until.pop(client, None)
+        return 0
 
-    def failure(self, client: str, store: Optional[SessionStore] = None) -> None:
+    def failure(self, client: str, store: Optional[SessionStore] = None, limit: Optional[int] = None) -> None:
+        limit = self.PER_CLIENT if limit is None else limit
         now = self.clock()
-        self._all.append(now)
         recent = self._recent(client, now) + [now]
         self._failures[client] = recent
-        over = len(recent) - self.PER_CLIENT
+        over = len(recent) - limit
         if over >= 0:
             self._locked_until[client] = now + timedelta(seconds=self.BASE_LOCKOUT * (2 ** over))
+        if len(self._failures) > self.PRUNE_ABOVE:          # a key is made of what a visitor typed: keep the map small
+            for key in list(self._failures):
+                if not self._recent(key, now):
+                    self._locked_until.pop(key, None)
 
     def success(self, client: str, store: Optional[SessionStore] = None) -> None:
         self._failures.pop(client, None)
         self._locked_until.pop(client, None)
 
+    def door_wait(self, store: Optional[SessionStore] = None) -> int:
+        """Seconds every access-code sign-in must wait, because of failed codes from anywhere in the last minute."""
+        now = self.clock()
+        self._door = [t for t in self._door if (now - t).total_seconds() < 60]
+        if len(self._door) >= self.GLOBAL_PER_MINUTE:
+            return math.ceil(60 - (now - self._door[0]).total_seconds())
+        return 0
+
+    def door_failure(self, store: Optional[SessionStore] = None) -> None:
+        self._door.append(self.clock())
+
 
 class RecordLoginLimiter(LoginLimiter):
     """The same limits, counted in the record so that every hosted instance sees the same failures (feature 020,
-    FR-007). Clients are stored only as a hash. It uses the caller's open store: a second connection could wait
+    FR-007). Keys are stored only as a hash. It uses the caller's open store: a second connection could wait
     on the caller's own write."""
+
+    DOOR = "door:access-code"
 
     @staticmethod
     def _id(client: str) -> str:
@@ -184,31 +201,28 @@ class RecordLoginLimiter(LoginLimiter):
         if store is None:
             return super().retry_after(client)
         now = self.clock()
-        minute_ago = (now - timedelta(seconds=60)).isoformat()
-        waits = [0]
-        recent_all = store.conn.execute("SELECT COUNT(*), MIN(at) FROM login_failures WHERE at > ?", (minute_ago,)).fetchone()
-        if recent_all[0] >= self.GLOBAL_PER_MINUTE:
-            waits.append(math.ceil(60 - (now - datetime.fromisoformat(recent_all[1])).total_seconds()))
         cid = self._id(client)
         row = store.conn.execute("SELECT until FROM login_lockouts WHERE client = ?", (cid,)).fetchone()
-        if row is not None:
-            until = datetime.fromisoformat(row[0])
-            window_start = (now - timedelta(seconds=self.WINDOW)).isoformat()
-            recent = store.conn.execute("SELECT COUNT(*) FROM login_failures WHERE client = ? AND at > ?",
-                                        (cid, window_start)).fetchone()[0]
-            if until > now and recent:
-                waits.append(math.ceil((until - now).total_seconds()))
-        return max(waits)
+        if row is None:
+            return 0
+        until = datetime.fromisoformat(row[0])
+        window_start = (now - timedelta(seconds=self.WINDOW)).isoformat()
+        recent = store.conn.execute("SELECT COUNT(*) FROM login_failures WHERE client = ? AND at > ?",
+                                    (cid, window_start)).fetchone()[0]
+        return math.ceil((until - now).total_seconds()) if until > now and recent else 0
 
-    def failure(self, client: str, store: Optional[SessionStore] = None) -> None:
+    def failure(self, client: str, store: Optional[SessionStore] = None, limit: Optional[int] = None) -> None:
         if store is None:
-            return super().failure(client)
+            return super().failure(client, limit=limit)
+        limit = self.PER_CLIENT if limit is None else limit
         now = self.clock()
         cid = self._id(client)
-        store.conn.execute("DELETE FROM login_failures WHERE at <= ?", ((now - timedelta(seconds=self.WINDOW)).isoformat(),))
+        window_start = (now - timedelta(seconds=self.WINDOW)).isoformat()
+        store.conn.execute("DELETE FROM login_failures WHERE at <= ?", (window_start,))
+        store.conn.execute("DELETE FROM login_lockouts WHERE until <= ?", (window_start,))    # long over: forget it
         store.conn.execute("INSERT INTO login_failures (client, at) VALUES (?, ?)", (cid, now.isoformat()))
         recent = store.conn.execute("SELECT COUNT(*) FROM login_failures WHERE client = ?", (cid,)).fetchone()[0]
-        over = recent - self.PER_CLIENT
+        over = recent - limit
         if over >= 0:
             until = now + timedelta(seconds=self.BASE_LOCKOUT * (2 ** over))
             store.conn.execute("INSERT INTO login_lockouts (client, until) VALUES (?, ?) "
@@ -221,6 +235,23 @@ class RecordLoginLimiter(LoginLimiter):
         cid = self._id(client)
         store.conn.execute("DELETE FROM login_failures WHERE client = ?", (cid,))
         store.conn.execute("DELETE FROM login_lockouts WHERE client = ?", (cid,))
+        store.conn.commit()
+
+    def door_wait(self, store: Optional[SessionStore] = None) -> int:
+        if store is None:
+            return super().door_wait()
+        now = self.clock()
+        row = store.conn.execute("SELECT COUNT(*), MIN(at) FROM login_failures WHERE client = ? AND at > ?",
+                                 (self._id(self.DOOR), (now - timedelta(seconds=60)).isoformat())).fetchone()
+        if row[0] >= self.GLOBAL_PER_MINUTE:
+            return math.ceil(60 - (now - datetime.fromisoformat(row[1])).total_seconds())
+        return 0
+
+    def door_failure(self, store: Optional[SessionStore] = None) -> None:
+        if store is None:
+            return super().door_failure()
+        store.conn.execute("INSERT INTO login_failures (client, at) VALUES (?, ?)",
+                           (self._id(self.DOOR), self.clock().isoformat()))
         store.conn.commit()
 
 
@@ -249,13 +280,14 @@ def sign_in(store: SessionStore, key: bytes, code: Optional[str], client: str, l
     A device sign-in (the installed app) lasts DEVICE_LIMIT with no idle limit; a browser sign-in
     keeps the idle and absolute limits. Raises LockedOut or AccessDenied; every refusal reads the
     same to the visitor."""
-    wait = limiter.retry_after(client, store)
+    wait = max(limiter.retry_after(client, store), limiter.door_wait(store))
     if wait:
         store.portal_audit_add("locked_out", None, client)
         raise LockedOut(wait)
 
     def refuse(detail: str, patient_id: Optional[str] = None):
         limiter.failure(client, store)
+        limiter.door_failure(store)          # an access code names nobody, so guesses are also counted together
         store.portal_audit_add("login_failed", patient_id, client, detail)
         raise AccessDenied()
 

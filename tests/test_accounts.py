@@ -106,13 +106,20 @@ class TestAccounts:
             accounts.authenticate(store, "nobody", PASSWORD, "c2", lim)
         assert str(wrong.value) == str(unknown.value)
 
-    def test_one_username_is_limited_from_any_client(self, store, boss, fake_clock):
+    def test_one_username_is_limited_from_any_client_at_twenty(self, store, boss, fake_clock):
+        """Spec 024, FR-001: five failures from five places no longer lock the username for everyone; twenty do,
+        and then only for devices the account has not signed in from (tests/test_signin_limits_024.py)."""
         lim = access.LoginLimiter(clock=fake_clock)
         for n in range(5):
             with pytest.raises(access.AccessDenied):
                 accounts.authenticate(store, "boss", "not the password", f"client-{n}", lim)
+        assert accounts.authenticate(store, "boss", PASSWORD, "a-fresh-client", lim).username == "boss"
+        for n in range(5, 20):                                  # fifteen more: twenty in all
+            with pytest.raises(access.AccessDenied):
+                accounts.authenticate(store, "boss", "not the password", f"client-{n}", lim)
         with pytest.raises(access.LockedOut):
-            accounts.authenticate(store, "boss", PASSWORD, "a-fresh-client", lim)
+            accounts.authenticate(store, "boss", PASSWORD, "another-fresh-client", lim)
+        assert accounts.authenticate(store, "boss", PASSWORD, "the-usual-laptop", lim, known={boss.id}).id == boss.id
 
     def test_disabled_accounts_cannot_sign_in(self, store, boss, fake_clock):
         t = accounts.create_account(store, username="theo", display_name="Theo", password=PASSWORD, role="therapist")

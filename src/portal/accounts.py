@@ -9,6 +9,7 @@ account and is never written to a log line, the audit history, or an export.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -110,23 +111,43 @@ def create_account(store: SessionStore, *, username: Optional[str], display_name
     return account
 
 
+PER_PAIR = 5          # failed sign-ins in fifteen minutes for one username from one address
+PER_ADDRESS = 30      # for one address, whatever the username: a shared clinic address must not trip it by typos
+PER_USERNAME = 20     # for one username, from every address together
+
+
+def _limit_keys(client: str, user: str) -> Tuple[str, str, str]:
+    """The three keys a failed sign-in is counted under. What the visitor typed goes in only as a hash."""
+    name = hashlib.sha256(user.encode("utf-8")).hexdigest()[:24]
+    return f"pair:{client}|{name}", f"addr:{client}", f"user:{name}"
+
+
 def authenticate(store: SessionStore, username: Optional[str], password: Optional[str], client: str,
-                 limiter: LoginLimiter, roles: Tuple[str, ...] = ROLES) -> Account:
-    """The account for this username and password, or AccessDenied / LockedOut. Failures are counted per
-    client and per username, so one username cannot be guessed at from many places."""
+                 limiter: LoginLimiter, roles: Tuple[str, ...] = ROLES,
+                 known: Optional[Set[int]] = None) -> Account:
+    """The account for this username and password, or AccessDenied / LockedOut (spec 024, FR-001 and FR-002).
+
+    A failure is counted for the address with the username, for the address, and for the username. The last two
+    do not apply to a device the account has signed in from before (`known`: the accounts in its known-device
+    cookie), so nobody can lock a colleague out of their usual computer by guessing badly. No failure here pauses
+    anyone else."""
     user = (username or "").strip().lower() if isinstance(username, str) else ""
-    keyed = "user:" + user
-    wait = max(limiter.retry_after(client, store), limiter.retry_after(keyed, store))
-    if wait:
-        raise LockedOut(wait)
     account = store.account_by_username(user) if user else None
+    trusted = account is not None and account.id in (known or ())
+    pair, address, name = _limit_keys(client, user)
+    waits = [limiter.retry_after(pair, store)]
+    if not trusted:
+        waits += [limiter.retry_after(address, store), limiter.retry_after(name, store)]
+    if max(waits):
+        raise LockedOut(max(waits))
     if (account is None or account.status != "active" or account.role not in roles
             or not password_matches(store, account.id, password)):
-        limiter.failure(client, store)
-        limiter.failure(keyed, store)
+        limiter.failure(pair, store, PER_PAIR)
+        if not trusted:
+            limiter.failure(address, store, PER_ADDRESS)
+            limiter.failure(name, store, PER_USERNAME)
         raise AccessDenied(DENIED)
-    limiter.success(client, store)
-    limiter.success(keyed, store)
+    limiter.success(pair, store)          # the address and username counts run out by themselves
     return account
 
 
@@ -309,9 +330,10 @@ def reassign(store: SessionStore, actor: Account, patient_id: str, therapist_id:
 # ----------------------------------------------------------------------------- patients sign in with a password
 
 def patient_sign_in(store: SessionStore, username: Optional[str], password: Optional[str], client: str,
-                    limiter: LoginLimiter, clock: Callable[[], datetime] = datetime.now) -> str:
-    """A browser sign-in to the portal from a patient account; the same limits as a code sign-in."""
-    account = authenticate(store, username, password, client, limiter, roles=("patient",))
+                    limiter: LoginLimiter, clock: Callable[[], datetime] = datetime.now,
+                    known: Optional[Set[int]] = None) -> str:
+    """A browser sign-in to the portal from a patient account; the same limits as a staff password."""
+    account = authenticate(store, username, password, client, limiter, roles=("patient",), known=known)
     if store.get_discharge(account.patient_id) is not None:
         store.portal_audit_add("login_failed", account.patient_id, client, "discharged")
         raise AccessDenied(DENIED)
