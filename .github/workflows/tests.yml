@@ -19,7 +19,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
       - name: Install dependencies (CPU-only PyTorch)
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
       - name: Run the test suite
@@ -35,6 +35,7 @@ jobs:
       # the job goes on. To make a finding block merges, remove `continue-on-error`.
       # Advisories left out, each with the reason it cannot be reached through Limber:
       #   GHSA-rr9w-vmjp-9cg9  Pillow ImageMath divide by -1 (no fixed release yet). Limber never uses ImageMath.
+      # torch and torchvision are skipped by the audit: the CPU builds installed here are not on PyPI.
       - name: Audit dependencies for known vulnerabilities (report only)
         if: always()
         continue-on-error: true
@@ -42,16 +43,20 @@ jobs:
           IGNORE: --ignore-vuln GHSA-rr9w-vmjp-9cg9
         run: |
           python -m pip install --quiet pip-audit
+          out="$RUNNER_TEMP/audit.md"
           status=0
           {
             echo "## Dependency audit"
             echo "### Everything installed for the tests"
             echo '```'
-            pip-audit --progress-spinner off --desc off $IGNORE 2>&1 || status=1
+          } > "$out"
+          pip-audit --progress-spinner off --desc off $IGNORE >> "$out" 2>&1 || status=1
+          {
             echo '```'
             echo "### The hosted demo's requirements, resolved today"
             echo '```'
-            pip-audit -r deploy/vercel/requirements.txt --progress-spinner off --desc off $IGNORE 2>&1 || status=1
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } >> "$out"
+          pip-audit -r deploy/vercel/requirements.txt --progress-spinner off --desc off $IGNORE >> "$out" 2>&1 || status=1
+          echo '```' >> "$out"
+          cat "$out" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $status
