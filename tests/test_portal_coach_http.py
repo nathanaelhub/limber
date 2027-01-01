@@ -101,6 +101,16 @@ class TestAsking:
         assert c.post("/api/coach", headers=H, json={"question": "I can't breathe"}).json()["kind"] == "emergency"
         assert c.post("/api/coach", headers=H, json={"question": "How many?"}).json()["kind"] == "off"
 
+    def test_an_identifying_question_is_not_sent_kept_or_counted(self, coach_on):
+        """Issue #130: the patient is asked to ask again; the question stays in the box to be changed."""
+        c, db, fake = coach_on
+        r = c.post("/api/coach", headers=H, json={"question": "I am Kim Doe on 615 555 0142, how many squats?"})
+        body = r.json()
+        assert r.status_code == 200 and (body["kind"], body["ai"], body["left"]) == ("private", False, 20)
+        assert body["text"] == coach.PRIVATE_TEXT and fake.bodies == []
+        assert c.get("/api/coach").json()["turns"] == []
+        assert 't.kind !== "private"' in c.get("/static/coach.js").text
+
     def test_refused_from_another_origin_or_empty(self, coach_on):
         c, *_ = coach_on
         assert c.post("/api/coach", headers={"Origin": "http://evil.test"}, json={"question": "x"}).status_code == 403

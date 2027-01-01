@@ -70,6 +70,7 @@
       });
       view.append(steps);
     }
+    if (data.left_out) view.append(el("p", "small dim", data.left_out));
     if (data.dropped) {
       view.append(el("p", "small dim", data.dropped + " statement" + (data.dropped === 1 ? "" : "s") +
                      " left out because they did not point to a record."));

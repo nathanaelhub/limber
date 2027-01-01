@@ -114,8 +114,8 @@
         error.textContent = res.data.error || "That didn't send. Try again."; error.hidden = false;
         refresh(); return;
       }
-      box.value = "";
       var t = res.data; t.question = question;
+      if (t.kind !== "private") { box.value = ""; }      // not sent: the question stays in the box to be changed
       thread.removeChild(thread.lastChild);            // show() adds the question again with its answer
       show(t);
       if (t.kind === "off") { form.hidden = true; }

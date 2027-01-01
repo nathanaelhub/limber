@@ -4,14 +4,16 @@ The patient exercise coach (feature 018, slice B, US3): questions answered from 
 Rules that live here rather than in the prompt, because a prompt is advice and these are guarantees:
 - red-flag words get the emergency card, before anything else and without calling the model;
 - nothing is sent unless the patient's coach switch is on;
+- a question that looks like it identifies someone is not sent and not kept; the patient is asked to ask again
+  without those details (issue #130), and a therapist's note or plan title that looks identifying is not sent;
 - a patient has a daily question cap (a clinic setting, default 20);
 - the request holds only the signed-in patient's program, under their pseudonymous ID;
 - the model only classifies and answers; the referral and "only your program" replies are set clinic text;
 - an answer must name an exercise in the program, and every number in it must come from the program or the
   question, or the patient gets the referral instead;
 - a refusal, a cut-off, an API error, or output that does not parse is "unavailable", never partial;
-- every question and what the patient was shown is kept on the host for the therapist to read, and each call
-  is logged with its size, never its content.
+- every other question and what the patient was shown is kept on the host for the therapist to read, and each
+  call is logged with its size, never its content.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 
-from src.assist import assistant, client as aclient, redflags
+from src.assist import assistant, client as aclient, redflags, screen
 from src.ptlog.store import SessionStore
 
 MODEL = "claude-sonnet-5-5"
@@ -43,6 +45,9 @@ LIMIT_TEXT = ("You've reached today's question limit. You can ask the coach agai
               "message your therapist.")
 NO_PROGRAM_TEXT = "Your therapist hasn't added exercises yet, so the coach has nothing to answer from."
 UNAVAILABLE_TEXT = "The coach isn't available right now. Try again later, or message your therapist."
+PRIVATE_TEXT = ("That question wasn't sent. It looks like it has a name, a phone number, a date or another detail "
+                "that could identify you. Ask again without it. The coach only needs your question about the "
+                "exercises.")
 ER_SEARCH_URL = "https://www.google.com/maps/search/?api=1&query=emergency+room+near+me"
 
 SET_TEXT = {"emergency": EMERGENCY_TEXT, "referral": REFERRAL_TEXT, "refusal": REFUSAL_TEXT, "off": OFF_TEXT,
@@ -74,7 +79,8 @@ Never use or guess a name."""
 
 @dataclass
 class CoachResult:
-    kind: str                          # answer | referral | refusal | emergency | off | limit | no_program | unavailable
+    kind: str                          # answer | referral | refusal | emergency | off | limit | no_program |
+    #                                    unavailable | private (not sent and not kept: no turn)
     text: str                          # what the patient is shown
     exercise: str = ""                 # the program exercise an answer is about
     turn_id: Optional[int] = None
@@ -128,7 +134,7 @@ def program_extract(store: SessionStore, patient_id: str) -> Optional[dict]:
         item = {"name": e["name"], "reps": e["target_reps"], "done_today": e["key"] in done}
         if e.get("dose"):
             item["prescription"] = e["dose"]          # the therapist's dose in one sentence (021 N1)
-        if e.get("note"):
+        if e.get("note") and not screen.identifying(e["note"]):     # a note saved after the privacy warning stays home
             item["therapist_note"] = e["note"]
         goal = store.get_goal(patient_id, e["name"])
         if goal is not None and goal.target_rom:
@@ -139,7 +145,8 @@ def program_extract(store: SessionStore, patient_id: str) -> Optional[dict]:
             item["instructions"] = description
         items.append(item)
     plan = program_plan(store, patient_id)
-    return {"patient": patient_id, "plan": plan.title if plan else None, "program": assignment.program_name,
+    return {"patient": patient_id, "plan": screen.safe(plan.title)[0] if plan else None,
+            "program": screen.safe(assignment.program_name)[0],
             "sessions_per_week": int(assignment.sessions_per_week), "exercises": items}
 
 
@@ -242,6 +249,9 @@ def ask(store: SessionStore, patient_id: str, question: str, client: Optional[ac
     data = program_extract(store, patient_id)
     if data is None:
         return _turn(store, patient_id, question, "no_program")
+    if screen.identifying(question):
+        # Not sent, and not kept either: no turn is written, so the details stay nowhere and it uses no question.
+        return CoachResult("private", PRIVATE_TEXT)
     parsed = assistant._call(store, patient_id, None, "coach", request(data, question), client,
                              lambda text: _parse(text, data, question))
     if parsed is None:

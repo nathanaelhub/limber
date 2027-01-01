@@ -112,7 +112,7 @@
     try {
       const data = await api(base + "/draft", { plan_id: planId });
       if (data.state === "ok") {
-        box.value = data.text; drafted = data.text; showAI(true); keep(); say("");
+        box.value = data.text; drafted = data.text; showAI(true); keep(); say(data.notice || "");
         box.focus();
       } else {
         say(data.notice);

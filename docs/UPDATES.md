@@ -16,6 +16,28 @@ Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset 
 
 ---
 
+## Update 27 — 2026-12-31 — Identifying Details Stay Out of the AI
+
+Feature spec: `specs/018-ai-assistant/` (FR-006, issue #130). No reset needed.
+
+- **What was wrong**: Limber warns before saving text that looks identifying, and the writer can send it anyway.
+  That text still went to the AI in the weekly summary and in a draft reply. A coach question was never checked.
+- **Now**: a message, voice-note transcript, check-in note, logged-session note or plan title that trips the check
+  is replaced in every AI request by "[left out: may identify the patient]". The record keeps its date and
+  scores, and the therapist still reads the text in Limber.
+- **Draft a reply** answers only the messages it could read, and says "1 record was left out of this draft
+  because it may identify the patient." If it could read none of the waiting messages, it makes no draft and
+  says why.
+- **Weekly summary** shows the same line under the summary.
+- **The coach** does not send a question that looks identifying, and does not keep it. The patient is asked to
+  ask again without the detail, and the question stays in the box to be changed.
+- **Not treated as names**: the catalogue's exercise and program names, weekdays, and most months, so "On Monday
+  my Hip Abduction felt easier" is still read.
+- **Limit**: the check finds a full name (two capitalised words), a phone number, an email address, a date or a
+  long number. A first name on its own is not found.
+
+---
+
 ## Update 26 — 2026-12-30 — A Benchmark Every Pose Engine Goes Through
 
 Feature spec: `specs/022-pose-engines/` (Story 3, FR-005 to FR-010). Development only: nothing changes in the app

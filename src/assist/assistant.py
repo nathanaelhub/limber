@@ -59,6 +59,8 @@ Rules:
   therapist reviews or checks something.
 - Photos, documents, and recordings are not included in the extract; the therapist has them. Mention that one was
   sent when it matters, never what it shows.
+- A text that reads "[left out: may identify the patient]" was kept from you because it may identify someone. You
+  may say that the message or note was sent, citing its id; never guess what it said.
 - `next_visit` is the next booked visit (clinic time), or null when none is booked. Use it when a next step
   mentions the visit; never infer a visit date from the messages.
 - `program.prescription`, when present, is the dose the therapist set. Compare adherence with it; never restate a
@@ -85,6 +87,8 @@ Rules:
   "on 29 October") instead of saying "today", "yesterday" or "this morning".
 - Photos, documents, and recordings the patient sent are not included in the extract, but the therapist has them.
   Never say one did not arrive, and do not describe what is in one.
+- A text that reads "[left out: may identify the patient]" was kept from you because it may identify someone. Do
+  not answer it and never guess what it said; the therapist reads it and adds to your draft.
 - Output only the reply text."""
 
 SUMMARY_SCHEMA = {
@@ -120,6 +124,7 @@ class SummaryResult:
     dropped: int = 0                             # claims removed because they cited no record from the extract
     record_count: int = 0
     window: Optional[dict] = None
+    left_out: int = 0                            # records whose text was kept from the AI (issue #130)
 
     def as_text(self) -> str:
         """The summary as a note: AI-drafted, with the record IDs it cites."""
@@ -135,10 +140,11 @@ class SummaryResult:
 
 @dataclass
 class DraftResult:
-    state: str                                   # ok | withheld | nothing | archived | off | cap | unavailable
+    state: str                                   # ok | withheld | private | nothing | archived | off | cap | unavailable
     text: str = ""
     flags: List[str] = field(default_factory=list)
-    message_ids: List[int] = field(default_factory=list)   # the patient messages a withheld draft was about
+    message_ids: List[int] = field(default_factory=list)   # the patient messages a withheld or private draft was about
+    left_out: int = 0                            # records whose text was kept from the AI (issue #130)
 
 
 # ----------------------------------------------------------------------------- switches, cap, notes
@@ -274,7 +280,7 @@ def weekly_summary(store: SessionStore, patient_id: str, account_id: Optional[in
     if answer is None:
         return SummaryResult("unavailable", record_count=len(ex.ids), window=ex.data["window"])
     sections, steps, dropped = answer
-    return SummaryResult("ok", sections, steps, dropped, len(ex.ids), ex.data["window"])
+    return SummaryResult("ok", sections, steps, dropped, len(ex.ids), ex.data["window"], len(ex.left_out))
 
 
 # ----------------------------------------------------------------------------- draft replies (US2)
@@ -324,10 +330,14 @@ def draft_reply(store: SessionStore, patient_id: str, plan_id: Optional[int] = N
     if flagged:
         words = sorted({w for _, hits in flagged for w in hits})
         return DraftResult("withheld", flags=words, message_ids=[m.id for m, _ in flagged])
+    ex = extract.build_for_reply(store, patient_id, plan.id if plan else None)
+    readable = [m.id for m in waiting if f"M-{m.id}" not in ex.left_out]
+    if not readable:
+        # Every waiting message looks identifying, so none was put in a request: nothing to draft from, no call.
+        return DraftResult("private", message_ids=[m.id for m in waiting], left_out=len(ex.left_out))
     if calls_left_today(store, account_id) <= 0:
         return DraftResult("cap")
-    ex = extract.build_for_reply(store, patient_id, plan.id if plan else None)
-    text = _call(store, patient_id, account_id, "draft", draft_request(ex, [m.id for m in waiting]), client)
+    text = _call(store, patient_id, account_id, "draft", draft_request(ex, readable), client)
     if text is None:
         return DraftResult("unavailable")
-    return DraftResult("ok", text=text)
+    return DraftResult("ok", text=text, left_out=len(ex.left_out))
