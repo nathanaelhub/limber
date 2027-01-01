@@ -46,8 +46,9 @@ PyYAML>=6.0
 # Matplotlib - For generating charts and graphs in reports
 matplotlib>=3.7.0
 
-# Pillow - Image processing utilities
-Pillow>=10.0.0
+# Pillow - Image processing utilities. It decodes the photos patients upload, so the floor is the release that
+# fixes the advisories found in 12.x (issue #133).
+Pillow>=13.0.0
 
 # -----------------------------------------------------------------------------
 # Optional: Data Analysis & Reporting

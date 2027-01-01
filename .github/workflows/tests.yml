@@ -31,3 +31,27 @@ jobs:
           LIMBER_ANTHROPIC_API_KEY: ""
           LIMBER_DB_BACKEND: libsql
         run: python -m pytest -q tests/test_ptlog*.py tests/test_portal*.py tests/test_assist.py tests/test_deploy*.py tests/test_hosted_settings.py tests/test_media_files.py tests/test_hosted_imports.py tests/test_clinic*.py
+      # Issue #133. Reports without failing the job for now: the step is marked failed when it finds something, and
+      # the job goes on. To make a finding block merges, remove `continue-on-error`.
+      # Advisories left out, each with the reason it cannot be reached through Limber:
+      #   GHSA-rr9w-vmjp-9cg9  Pillow ImageMath divide by -1 (no fixed release yet). Limber never uses ImageMath.
+      - name: Audit dependencies for known vulnerabilities (report only)
+        if: always()
+        continue-on-error: true
+        env:
+          IGNORE: --ignore-vuln GHSA-rr9w-vmjp-9cg9
+        run: |
+          python -m pip install --quiet pip-audit
+          status=0
+          {
+            echo "## Dependency audit"
+            echo "### Everything installed for the tests"
+            echo '```'
+            pip-audit --progress-spinner off --desc off $IGNORE 2>&1 || status=1
+            echo '```'
+            echo "### The hosted demo's requirements, resolved today"
+            echo '```'
+            pip-audit -r deploy/vercel/requirements.txt --progress-spinner off --desc off $IGNORE 2>&1 || status=1
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $status

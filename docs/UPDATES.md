@@ -16,6 +16,18 @@ Feature spec: `specs/022-pose-engines/` (FR-011, owner's decision D2). No reset 
 
 ---
 
+## Update 28 — 2026-12-31 — A Security Policy and a Dependency Audit
+
+Issue #133. Nothing changes in the app.
+
+- **`SECURITY.md`**: what Limber may be used for today (demonstration and consented study use, not real clinic
+  patients), how to report a vulnerability privately, and what is in scope.
+- **Every CI run audits the dependencies** against known vulnerabilities, both everything installed for the tests
+  and the hosted demo's own list. It reports without blocking merges for now.
+- **Pillow's minimum version is now 13.0.0.** Pillow decodes the photos patients upload, and 12.x has about 40
+  advisories fixed in 13.0.0. **Local installs: run `pip install -r requirements.txt` once** to pick it up.
+- **On GitHub**: dependency alerts and private vulnerability reporting are on. Secret scanning and push protection
+  already were.
 ## Update 27 — 2026-12-31 — Identifying Details Stay Out of the AI
 
 Feature spec: `specs/018-ai-assistant/` (FR-006, issue #130). No reset needed.
