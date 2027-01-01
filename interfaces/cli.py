@@ -946,8 +946,18 @@ def cmd_portal(args):
                     print("Therapist password: " + ("is set" if admin.password_is_set(store) else "not set"))
                     for e in admin.history(store, limit=args.limit):
                         print(" | ".join([e["at"][:16].replace("T", " "), e["event"]] + ([f"client {e['client']}"] if e["client"] else [])))
+                elif args.admin_cmd == "reset-two-step":
+                    # Spec 024, Story 5: the way back in for whoever holds the clinic computer, when no admin can
+                    # sign in to reset it from People. Recorded in the history with no staff member named.
+                    target = store.account_by_username(args.username.strip().lower())
+                    if target is None or target.role not in admin.STAFF:
+                        print_error(f"No staff account with the username {args.username}.")
+                        return 1
+                    admin.two_step_reset(store, None, target.id)
+                    print(f"Two-step sign-in is reset for {target.username}. They are signed out everywhere, sign in "
+                          "with their password, and set it up again.")
                 else:
-                    print_error("Usage: portal admin {set-password,status,clear}")
+                    print_error("Usage: portal admin {set-password,status,clear,reset-two-step}")
                     return 1
             return 0
         except PTLogError as e:
@@ -1589,6 +1599,8 @@ Examples:
     pstatus = padmin_sub.add_parser("status", help="Whether a password is set, and the therapist access history")
     pstatus.add_argument("--limit", type=int, default=20)
     padmin_sub.add_parser("clear", help="Remove the therapist password (private machines only)")
+    preset = padmin_sub.add_parser("reset-two-step", help="Clear a staff member's two-step sign-in (a lost phone)")
+    preset.add_argument("username")
     paccounts = portal_sub.add_parser("accounts", help="Accounts (feature 016): make the first admin, list everyone")
     paccounts_sub = paccounts.add_subparsers(dest="accounts_cmd")
     pcreate = paccounts_sub.add_parser("create-admin", help="Create an admin account (password asked for, never an argument)")

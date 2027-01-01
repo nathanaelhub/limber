@@ -45,6 +45,10 @@ _INBOX, _PAT, _REVIEW = "/api/inbox/{patient_id}", "/api/patients/{patient_id}",
 ROUTES: Dict[str, Optional[Opens]] = {
     # ---- neither: signing in, one's own settings, staff accounts, clinic-wide settings, static files
     "GET /": None, "GET /signin": None, "POST /api/login": None, "POST /api/logout": None,
+    "GET /signin/code": None, "POST /api/login/code": None,
+    "GET /settings/two-step": None, "POST /api/me/two-step/confirm": None, "POST /api/me/two-step/off": None,
+    "POST /api/me/two-step/recovery": None,
+    "POST /api/people/accounts/{account_id:int}/two-step/reset": None, "POST /api/people/two-step-required": None,
     "GET /api/health": None, "GET /api/me": None, "GET /api/me/preferences": None, "POST /api/me/preferences": None,
     "GET /settings": None, "GET /how-it-works": None, "GET /static": None, "GET /static/vendor": None,
     "GET /api/needs": None,                                   # a count, asked by the page itself

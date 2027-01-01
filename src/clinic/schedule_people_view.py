@@ -65,7 +65,8 @@ def schedule(groups: dict, zone: str) -> str:
 
 
 def people(me: Account, staff: List[dict], patients: List[dict], invites: List[dict], therapists: List[Account],
-           patient_ids: List[tuple], now: datetime, archived: List[dict] = ()) -> str:
+           patient_ids: List[tuple], now: datetime, archived: List[dict] = (),
+           two_step_required: bool = False) -> str:
     waiting = len(invites)
     head = ('<div class="page-head"><div class="stack tight"><h1>People</h1>'
             f'<p class="dim">{len(staff)} staff account{"s" if len(staff) != 1 else ""} · {waiting} invite'
@@ -83,14 +84,32 @@ def people(me: Account, staff: List[dict], patients: List[dict], invites: List[d
                           "Disable" if flip == "disabled" else "Re-enable", cls="inline-form", quiet=True,
                           confirm=("Disable this account? It can't sign in until re-enabled. Its records stay."
                                    if flip == "disabled" else ""))
+        # Two-step sign-in (spec 024, Story 5): whether it is on, and a reset for a lost phone.
+        if not s.get("two_step"):
+            second = '<span class="small dim">Off</span>'
+        elif s["you"]:
+            second = '<span class="tag teal">On</span>'
+        else:
+            second = ('<span class="tag teal">On</span> '
+                      + form(f"/api/people/accounts/{s['id']}/two-step/reset", "", "Reset", cls="inline-form", quiet=True,
+                             confirm=f"Reset two-step sign-in for {s['name']}? They are signed out, sign in with their "
+                                     "password alone, and set it up again. Use this when their phone is lost."))
         rows.append(f'<tr><td class="strong">{_e(s["name"])}' + (' <span class="tag ghost">You</span>' if s["you"] else "")
                     + f'</td><td>{_e(s["username"])}</td><td>{_e(s["role"])}</td><td>{status}</td>'
+                    f'<td>{second}</td>'
                     f'<td class="r">{s["patients"] if s["patients"] is not None else "None"}</td><td>{action}</td></tr>')
+    rule = form("/api/people/two-step-required",
+                check("Require two-step sign-in for all staff", "required", two_step_required)
+                + '<p class="hint">When this is on, a staff member who has not set it up is taken to set it up the '
+                'next time they open a page, before anything else. Patients are not affected.</p>', "Save", quiet=True,
+                confirm="" if two_step_required else "Require two-step sign-in? Every staff member without it, you "
+                                                     "included, sets it up at their next page.")
     staff_html = ('<div class="scroll" tabindex="0" role="region" aria-label="Table, scrolls sideways when wide"><table class="table"><thead><tr><th scope="col">Name</th><th scope="col">Username'
-                  '</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col" class="r">Patients</th>'
+                  '</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Two-step sign-in</th>'
+                  '<th scope="col" class="r">Patients</th>'
                   '<th scope="col"><span class="vh">Actions</span></th></tr></thead><tbody>' + "".join(rows)
                   + '</tbody></table></div><p class="hint">A disabled account can\'t sign in. Its records stay. '
-                  'Its patients need a therapist: move them below.</p>')
+                  'Its patients need a therapist: move them below.</p>' + rule)
     tlist = [(t.id, t.display_name or t.username) for t in therapists]
     invite = form("/api/people/invite",
                   '<div class="rowflex">' + select("Role", "role", [("therapist", "Therapist"), ("patient", "Patient"),

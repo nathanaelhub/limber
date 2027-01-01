@@ -2309,7 +2309,59 @@ class SessionStore:
     def _account(row) -> Account:
         return Account(id=row["id"], username=row["username"], display_name=row["display_name"], role=row["role"],
                        is_admin=bool(row["is_admin"]), patient_id=row["patient_id"], status=row["status"],
-                       has_password=row["password_hash"] is not None, created_at=row["created_at"])
+                       has_password=row["password_hash"] is not None, created_at=row["created_at"],
+                       two_step=row["totp_confirmed_at"] is not None)
+
+    # two-step sign-in (spec 024, Story 5). The rules live in src/portal/twostep.py and src/portal/admin.py; the key
+    # arrives here already encrypted, and recovery codes arrive as hashes.
+
+    def two_step_get(self, account_id: int) -> dict:
+        row = self.conn.execute("SELECT totp_secret, totp_confirmed_at, totp_last_step FROM accounts WHERE id = ?",
+                                (account_id,)).fetchone()
+        return ({"secret": row["totp_secret"], "confirmed_at": row["totp_confirmed_at"],
+                 "last_step": row["totp_last_step"]} if row else {"secret": None, "confirmed_at": None, "last_step": None})
+
+    def two_step_set_pending(self, account_id: int, sealed_secret: str) -> None:
+        self.conn.execute("UPDATE accounts SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = NULL "
+                          "WHERE id = ?", (sealed_secret, account_id))
+        self.conn.commit()
+
+    def two_step_confirm(self, account_id: int, step: int) -> None:
+        self.conn.execute("UPDATE accounts SET totp_confirmed_at = ?, totp_last_step = ? WHERE id = ?",
+                          (self._now(), int(step), account_id))
+        self.conn.commit()
+
+    def two_step_used(self, account_id: int, step: int) -> None:
+        """This time step's code has been used: it and every earlier one are refused from now on."""
+        self.conn.execute("UPDATE accounts SET totp_last_step = ? WHERE id = ?", (int(step), account_id))
+        self.conn.commit()
+
+    def two_step_clear(self, account_id: int) -> None:
+        self.conn.execute("UPDATE accounts SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = NULL "
+                          "WHERE id = ?", (account_id,))
+        self.conn.execute("DELETE FROM recovery_codes WHERE account_id = ?", (account_id,))
+        self.conn.commit()
+
+    def recovery_codes_replace(self, account_id: int, hashes: List[str]) -> None:
+        self.conn.execute("DELETE FROM recovery_codes WHERE account_id = ?", (account_id,))
+        self.conn.executemany("INSERT INTO recovery_codes (account_id, code_hash) VALUES (?, ?)",
+                              [(account_id, h) for h in hashes])
+        self.conn.commit()
+
+    def recovery_code_use(self, account_id: int, code_hash: str) -> bool:
+        cur = self.conn.execute("UPDATE recovery_codes SET used_at = ? WHERE account_id = ? AND code_hash = ? "
+                                "AND used_at IS NULL", (self._now(), account_id, code_hash))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def recovery_codes_left(self, account_id: int) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM recovery_codes WHERE account_id = ? AND used_at IS NULL",
+                                 (account_id,)).fetchone()[0]
+
+    def end_sign_ins(self, account_id: int) -> None:
+        """Every staff sign-in of this account ends now (a two-step reset)."""
+        self._end_sign_ins(account_id)
+        self.conn.commit()
 
     def account_create(self, username: str, display_name: str, role: str, is_admin: bool,
                        patient_id: Optional[str], salt: Optional[str], password_hash: Optional[str]) -> Account:

@@ -48,7 +48,7 @@ from src.assist import assistant, config as ai_config  # noqa: E402
 from src.clinic.inbox import NotYours  # noqa: E402
 from src.media import files as media_files  # noqa: E402
 from src.portal import messages as ptmessages, plans as ptplans  # noqa: E402
-from src.portal import access, accounts as ptaccounts, admin, attachments, devices  # noqa: E402
+from src.portal import access, accounts as ptaccounts, admin, attachments, devices, twostep  # noqa: E402
 from src.ptlog.models import (Account, PatientNotFoundError, PlanNotFound, PTLogError,  # noqa: E402
                               SessionNotFoundError)
 from src.ptlog.store import SessionStore, default_db_path  # noqa: E402
@@ -118,6 +118,17 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         response.set_cookie(signin.COOKIE, token, max_age=signin.LIFETIME_SECONDS, path=PREFIX, httponly=True,
                             samesite="strict", secure=secure_cookie)
 
+    def set_step_cookie(response: Response, token: str) -> None:
+        """Between the password and the code (spec 024, Story 5). It opens nothing but the code page."""
+        response.set_cookie(signin.STEP_COOKIE, token, max_age=int(admin.SECOND_STEP_LIFETIME.total_seconds()),
+                            path=PREFIX, httponly=True, samesite="strict", secure=secure_cookie)
+
+    def code_page_address(target: Optional[str]) -> str:
+        return f"{PREFIX}/signin/code" + (f"?next={quote(target, safe='/')}" if target else "")
+
+    # What a staff member who still has to set up two-step sign-in may reach (spec 024, FR-018).
+    two_step_open = {"/settings/two-step", "/api/me/two-step/confirm", "/api/me", "/api/logout"}
+
     def remember_device(response: Response, request: Request, account_id: int) -> None:
         """This browser has signed in to this account: it is held back only by its own wrong passwords from now
         on (spec 024, FR-002). The cookie is shared with the front page's doors, so its path is the whole site."""
@@ -168,6 +179,14 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                 status = signin.require(account, need)
                 if status:
                     return refuse(status, kind, request, account, classes, idle=idle)
+                if (need != "public" and account is not None and not account.two_step
+                        and path not in two_step_open and admin.two_step_required(store)):
+                    # The clinic requires two-step sign-in and this person has not set it up: that first.
+                    if kind == "api":
+                        return json_response({"error": "Set up two-step sign-in to carry on. Your clinic requires it.",
+                                              "two_step_setup": True}, 403)
+                    return RedirectResponse(f"{PREFIX}/settings/two-step", status_code=303,
+                                            headers={"Cache-Control": "no-store"})
                 ptaccounts.restrict(store, account)          # always: no handler sees an unrestricted store
                 badge = None
                 if kind == "page" and account is not None and account.role == "therapist":
@@ -222,7 +241,13 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         a_pass = request.query_params.get("pass")
         target = signin.safe_next(request.query_params.get("next"))
         if a_pass:
-            token = admin.redeem_pass(ctx.store, a_pass, clock)
+            try:
+                token = admin.redeem_pass(ctx.store, a_pass, clock)
+            except admin.SecondStepNeeded as step:          # the door checked the password; the code comes next
+                response = RedirectResponse(code_page_address(target), status_code=303,
+                                            headers={"Cache-Control": "no-store"})
+                set_step_cookie(response, step.token)
+                return response
             if token is None:
                 return RedirectResponse(f"{PREFIX}/signin?expired=1", status_code=303,
                                         headers={"Cache-Control": "no-store"})
@@ -260,6 +285,11 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                                  {"Retry-After": str(locked.retry_after)})
         except access.AccessDenied as denied:
             return json_response({"error": str(denied)}, 401)
+        except admin.SecondStepNeeded as step:               # the password was right; the code page comes next
+            target = signin.safe_next(body.get("next") if isinstance(body.get("next"), str) else None)
+            response = json_response({"redirect": code_page_address(target), "second_step": True})
+            set_step_cookie(response, step.token)
+            return response
         account = admin.signed_in(ctx.store, token, clock)
         target = signin.safe_next(body.get("next") if isinstance(body.get("next"), str) else None)
         response = json_response({"redirect": target or nav.home(account)})
@@ -267,10 +297,35 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         remember_device(response, ctx.request, account.id)
         return response
 
+    def code_page(ctx: Ctx) -> Response:
+        """The second step. Without a second-step sign-in waiting there is nothing to enter a code for."""
+        if admin.second_step_account(ctx.store, ctx.request.cookies.get(signin.STEP_COOKIE), clock) is None:
+            return RedirectResponse(f"{PREFIX}/signin", status_code=303, headers={"Cache-Control": "no-store"})
+        return html(shell.sign_in_code())
+
+    def login_code(ctx: Ctx) -> Response:
+        body = ctx.body if isinstance(ctx.body, dict) else {}
+        try:
+            token = admin.complete_second_step(ctx.store, key, ctx.request.cookies.get(signin.STEP_COOKIE),
+                                               body.get("code"), client_of(ctx.request), limiter, clock)
+        except access.LockedOut as locked:
+            return json_response({"error": str(locked), "retry_after_seconds": locked.retry_after}, 429,
+                                 {"Retry-After": str(locked.retry_after)})
+        except access.AccessDenied as denied:
+            return json_response({"error": str(denied)}, 401)
+        account = admin.signed_in(ctx.store, token, clock)
+        target = signin.safe_next(body.get("next") if isinstance(body.get("next"), str) else None)
+        response = json_response({"redirect": target or nav.home(account)})
+        set_cookie(response, token)
+        response.delete_cookie(signin.STEP_COOKIE, path=PREFIX, httponly=True, samesite="strict", secure=secure_cookie)
+        remember_device(response, ctx.request, account.id)
+        return response
+
     def logout(ctx: Ctx) -> Response:
         admin.sign_out(ctx.store, ctx.request.cookies.get(signin.COOKIE), client_of(ctx.request))
         response = json_response({"redirect": f"{PREFIX}/signin"})
         response.delete_cookie(signin.COOKIE, path=PREFIX, httponly=True, samesite="strict", secure=secure_cookie)
+        response.delete_cookie(signin.STEP_COOKIE, path=PREFIX, httponly=True, samesite="strict", secure=secure_cookie)
         return response
 
     # ------------------------------------------------------------------ me and settings (T007)
@@ -290,6 +345,32 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
 
     def settings_page(ctx: Ctx) -> Response:
         return html(shell.settings(ctx.account, ptaccounts.get_prefs(ctx.store, ctx.account.id), ctx.classes))
+
+    def two_step_page(ctx: Ctx) -> Response:
+        account, required = ctx.account, admin.two_step_required(ctx.store)
+        if account.two_step:
+            return html(shell.two_step(account, ctx.classes, required,
+                                       codes_left=ctx.store.recovery_codes_left(account.id)))
+        setup = admin.two_step_begin(ctx.store, key, account)
+        return html(shell.two_step(account, ctx.classes, required, qr=twostep.qr_data_url(setup["uri"]),
+                                   key_text=twostep.spaced(setup["secret"])))
+
+    def _codes_shown(codes: List[str], first: str) -> Response:
+        return json_response({"show": "  ".join(codes), "note": first + " Keep these ten recovery codes somewhere "
+                              "safe, not on your phone. Each one signs you in once. They are not shown again."})
+
+    def two_step_confirm(ctx: Ctx) -> Response:
+        codes = admin.two_step_confirm(ctx.store, key, ctx.account, _body(ctx).get("code"), clock)
+        return _codes_shown(codes, "Two-step sign-in is on.")
+
+    def two_step_off(ctx: Ctx) -> Response:
+        admin.two_step_off(ctx.store, key, ctx.account, _body(ctx).get("code"), client_of(ctx.request), limiter, clock)
+        return json_response({"ok": True, "notice": "Two-step sign-in is off. Your password alone signs you in."})
+
+    def two_step_recovery(ctx: Ctx) -> Response:
+        codes = admin.two_step_new_recovery_codes(ctx.store, key, ctx.account, _body(ctx).get("code"),
+                                                  client_of(ctx.request), limiter, clock)
+        return _codes_shown(codes, "The old codes have stopped working.")
 
     def health(ctx: Ctx) -> Response:
         return json_response({"ok": True, "record": "ok", "staff_sign_in": admin.password_is_set(ctx.store)})
@@ -812,7 +893,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         content = schedule_people_view.people(
             me, clinic_people.staff(store, me), clinic_people.patient_accounts(store, me),
             clinic_people.invites(store, me), clinic_people.therapists(store), clinic_people.patient_ids(store, me),
-            clock(), archived=clinic_people.archived(store, me))
+            clock(), archived=clinic_people.archived(store, me), two_step_required=admin.two_step_required(store))
         return html(schedule_people_view.page(me, ctx.classes, "people", "People", content))
 
     def people_history(ctx: Ctx) -> Response:
@@ -860,6 +941,19 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     clinic_route("/api/people/invites/{invite_id:int}/revoke", people_revoke, "admin", methods=("POST",), kind="api")
     clinic_route("/api/people/accounts/{account_id:int}/status", people_status, "admin", methods=("POST",), kind="api")
     clinic_route("/api/people/reassign", people_reassign, "admin", methods=("POST",), kind="api")
+
+    def people_two_step_reset(ctx: Ctx) -> Response:
+        target = admin.two_step_reset(ctx.store, ctx.account, ctx.request.path_params["account_id"])
+        return json_response({"ok": True, "notice": f"Two-step sign-in is reset for {target.display_name or target.username}. "
+                              "They are signed out and sign in with their password, then set it up again."})
+
+    def people_two_step_required(ctx: Ctx) -> Response:
+        admin.set_two_step_required(ctx.store, ctx.account, _body(ctx).get("required") is True)
+        return ok()
+
+    clinic_route("/api/people/accounts/{account_id:int}/two-step/reset", people_two_step_reset, "admin",
+                 methods=("POST",), kind="api")
+    clinic_route("/api/people/two-step-required", people_two_step_required, "admin", methods=("POST",), kind="api")
 
     def people_restore(ctx: Ctx) -> Response:
         clinic_people.restore(ctx.store, ctx.account, ctx.request.path_params["patient_id"])
@@ -1360,12 +1454,18 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     clinic_route("/", start, "public")
     clinic_route("/signin", sign_in_page, "public")
     clinic_route("/api/login", login, "public", methods=("POST",), kind="api")
+    clinic_route("/signin/code", code_page, "public")
+    clinic_route("/api/login/code", login_code, "public", methods=("POST",), kind="api")
     clinic_route("/api/logout", logout, "any", methods=("POST",), kind="api")
     clinic_route("/api/health", health, "public", kind="api")
     clinic_route("/api/me", me, "any", kind="api")
     clinic_route("/api/me/preferences", get_preferences, "any", kind="api")
     clinic_route("/api/me/preferences", set_preferences, "any", methods=("POST",), kind="api")
     clinic_route("/settings", settings_page, "any")
+    clinic_route("/settings/two-step", two_step_page, "any")
+    clinic_route("/api/me/two-step/confirm", two_step_confirm, "any", methods=("POST",), kind="api")
+    clinic_route("/api/me/two-step/off", two_step_off, "any", methods=("POST",), kind="api")
+    clinic_route("/api/me/two-step/recovery", two_step_recovery, "any", methods=("POST",), kind="api")
     for page_info in nav.PAGES:
         if not page_info.online:
             clinic_route(page_info.path, placeholder(page_info), page_info.need)

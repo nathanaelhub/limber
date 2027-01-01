@@ -14,6 +14,7 @@ from src.clinic import nav
 from src.ptlog.models import Account
 
 STATIC = "/therapist/static"
+PREFIX = "/therapist"
 
 LOGO = ('<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 19C5 11 9 5 19 5" '
         'fill="none" stroke="#0E6B64" stroke-width="3.5" stroke-linecap="round"/>'
@@ -116,10 +117,72 @@ def settings(account: Account, prefs: dict, classes: str) -> str:
                '<section class="sec tight-top"><h2>Account</h2><dl class="kv">'
                f'<dt>Name shown</dt><dd>{escape(account.display_name or account.username)}</dd>'
                f'<dt>Username</dt><dd>{escape(account.username)}</dd>'
-               f'<dt>Role</dt><dd>{escape(_role_sentence(account))}</dd></dl>'
+               f'<dt>Role</dt><dd>{escape(_role_sentence(account))}</dd>'
+               f'<dt>Two-step sign-in</dt><dd>{"On" if account.two_step else "Off"} · '
+               f'<a href="{PREFIX}/settings/two-step">{"Manage" if account.two_step else "Set it up"}</a></dd></dl>'
                '<div class="rowflex"><button class="btn plain" type="button" data-signout>Sign out</button></div>'
                '</section>')
     return page(account, "My settings", content, classes, active="settings", width="narrow")
+
+
+def two_step(account: Account, classes: str, required: bool, qr: str = "", key_text: str = "",
+             codes_left: int = 0) -> str:
+    """My settings, two-step sign-in (spec 024, Story 5): set it up with a QR code or the key and a first code;
+    once on, turn it off or make new recovery codes, each with a current code."""
+    from src.clinic.patients_view import field, form
+    code_field = field("Six-digit code from the app", "code", "", extra=' inputmode="numeric" autocomplete="one-time-code" '
+                       'maxlength="12" required', cls="w-day")
+    must = ('<div class="notice info"><div class="stack tight"><h3>Your clinic requires two-step sign-in</h3>'
+            '<p>Set it up here to carry on. It takes about a minute.</p></div></div>'
+            if required and not account.two_step else "")
+    if not account.two_step:
+        body = (must + '<ol class="steps stack">'
+                '<li><span class="strong">Install an authenticator app</span> on your phone if you have none: Google '
+                'Authenticator, Microsoft Authenticator, 1Password and Authy all work.</li>'
+                '<li><span class="strong">Scan this code</span> with the app, or type the key in by hand.'
+                f'<div class="rowflex top-row"><img class="qr" src="{escape(qr)}" width="220" height="220" '
+                'alt="QR code for your authenticator app. If you cannot scan it, type the key shown beside it.">'
+                f'<div class="stack tight"><span class="small dim">Key</span><code class="code">{escape(key_text)}</code>'
+                '<span class="small dim">Account: Limber. Type: time-based.</span></div></div></li>'
+                '<li><span class="strong">Enter the six digits the app shows.</span> That proves the app is set '
+                'up, and turns two-step sign-in on.'
+                + form("/api/me/two-step/confirm", code_field, "Turn on two-step sign-in", result=True)
+                + '</li></ol><p class="hint">After this, signing in asks for your password and then a code from the '
+                'app. You will get ten recovery codes to keep for the day your phone is not with you.</p>')
+    else:
+        off = ('<p class="small dim">This clinic requires two-step sign-in, so it cannot be turned off.</p>' if required
+               else '<details class="edit"><summary class="btn quiet small">Turn off</summary>'
+               + form("/api/me/two-step/off", code_field, "Turn off two-step sign-in", quiet=True,
+                      confirm="Turn off two-step sign-in? Your password alone will sign you in.") + "</details>")
+        body = ('<ul class="lines"><li><div class="stack tight grow-col"><span class="strong">Two-step sign-in is on'
+                f'</span><span class="small dim">{codes_left} of 10 recovery codes left. Each signs you in once '
+                'without your phone.</span></div></li></ul>'
+                '<details class="edit"><summary class="btn quiet small">Make new recovery codes</summary>'
+                + form("/api/me/two-step/recovery", code_field, "Make ten new codes", quiet=True, result=True,
+                       confirm="Make new recovery codes? The old ones stop working.")
+                + "</details>" + off
+                + '<p class="hint">Lost your phone and your recovery codes? An admin can reset two-step sign-in for '
+                'you in People.</p>')
+    content = ('<div class="stack tight"><h1>Two-step sign-in</h1><p class="dim">A six-digit code from an app on '
+               'your phone, asked for after your password.</p></div>' + body
+               + f'<p><a class="btn quiet small" href="{PREFIX}/settings">Back to My settings</a></p>')
+    main = f'<main class="page narrow" id="main">{content}</main>'
+    return document("Two-step sign-in", top_bar(account, "settings") + main, classes, scripts=("clinic.js", "forms.js"))
+
+
+def sign_in_code(note: str = "") -> str:
+    """The second step at sign-in: the six digits, or a recovery code."""
+    form = ('<form class="card signin stack loose" data-signin-code novalidate>'
+            f'<p class="brand">{LOGO}Limber</p><div class="stack tight"><h1>Enter your code</h1>'
+            f'<p class="dim">{escape(note or "Open your authenticator app and enter the six digits it shows for Limber.")}'
+            '</p></div>'
+            '<label class="field"><span>Code</span><input class="input" type="text" name="code" inputmode="numeric" '
+            'autocomplete="one-time-code" maxlength="12" autofocus required></label>'
+            '<p class="error-text" role="alert" data-error hidden></p>'
+            '<div class="rowflex"><button class="btn" type="submit">Sign in</button>'
+            f'<a class="btn quiet" href="{PREFIX}/signin">Start again</a></div>'
+            '<p class="hint">No phone with you? Enter one of your recovery codes instead. Each works once.</p></form>')
+    return document("Enter your code", f'<div class="signin-wrap">{form}</div>')
 
 
 def _role_sentence(account: Account) -> str:

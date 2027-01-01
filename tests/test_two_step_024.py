@@ -1,0 +1,493 @@
+"""Spec 024 Story 5 (FR-015 to FR-019, issue #146): two-step sign-in for staff."""
+
+import base64
+import re
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from src.portal import twostep
+
+KEY = b"k" * 32
+# RFC 6238, Appendix B: the SHA-1 test key is the ASCII text "12345678901234567890".
+RFC_SECRET = base64.b32encode(b"12345678901234567890").decode()
+RFC_VECTORS = [(59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"), (1234567890, "89005924"),
+               (2000000000, "69279037"), (20000000000, "65353130")]
+
+
+def at(seconds: int) -> datetime:
+    return datetime.fromtimestamp(seconds, tz=timezone.utc)
+
+
+# ---- the codes (FR-015) -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("seconds,eight_digits", RFC_VECTORS)
+def test_codes_match_the_rfc_6238_test_values(seconds, eight_digits):
+    """The RFC prints eight digits; six digits are the last six of the same number."""
+    assert twostep.code_at(RFC_SECRET, seconds // 30) == eight_digits[-6:]
+    assert twostep.matching_step(RFC_SECRET, eight_digits[-6:], at(seconds)) == seconds // 30
+
+
+def test_the_step_before_and_after_are_accepted_and_no_further():
+    now = at(1_800_000_000)
+    step = twostep.step_of(now)
+    for offset in (-1, 0, 1):
+        assert twostep.matching_step(RFC_SECRET, twostep.code_at(RFC_SECRET, step + offset), now) == step + offset
+    for offset in (-3, -2, 2, 3):
+        assert twostep.matching_step(RFC_SECRET, twostep.code_at(RFC_SECRET, step + offset), now) is None
+
+
+def test_a_step_is_never_accepted_twice():
+    now = at(1_800_000_000)
+    step = twostep.step_of(now)
+    code = twostep.code_at(RFC_SECRET, step)
+    assert twostep.matching_step(RFC_SECRET, code, now, last_step=step - 1) == step
+    assert twostep.matching_step(RFC_SECRET, code, now, last_step=step) is None              # used already
+    earlier = twostep.code_at(RFC_SECRET, step - 1)
+    assert twostep.matching_step(RFC_SECRET, earlier, now, last_step=step) is None           # nor one before it
+
+
+@pytest.mark.parametrize("typed", ["", "12345", "1234567", "abcdef", None, 123456, "12 34 5"])
+def test_what_is_not_six_digits_is_not_a_code(typed):
+    assert twostep.matching_step(RFC_SECRET, typed, at(59)) is None
+
+
+def test_spaces_in_a_typed_code_are_forgiven():
+    assert twostep.matching_step(RFC_SECRET, "287 082", at(59)) == 1
+
+
+def test_a_new_key_is_160_bits_and_different_each_time():
+    a, b = twostep.new_secret(), twostep.new_secret()
+    assert a != b and re.fullmatch(r"[A-Z2-7]{32}", a) and len(base64.b32decode(a)) == 20
+    assert twostep.spaced(a).replace(" ", "") == a and twostep.spaced(a).count(" ") == 7
+
+
+# ---- the key at rest (FR-016) -----------------------------------------------------------------------------------
+
+def test_the_key_is_stored_encrypted_and_only_this_installation_reads_it():
+    secret = twostep.new_secret()
+    sealed = twostep.seal(KEY, secret)
+    assert secret not in sealed and twostep.unseal(KEY, sealed) == secret
+    assert twostep.seal(KEY, secret) != sealed                               # never the same text twice
+    with pytest.raises(twostep.TwoStepError):
+        twostep.unseal(b"x" * 32, sealed)                                    # another installation's key
+    with pytest.raises(twostep.TwoStepError):
+        twostep.unseal(KEY, sealed[:-4] + "AAAA")                            # altered
+    with pytest.raises(twostep.TwoStepError):
+        twostep.unseal(KEY, None)
+
+
+def test_recovery_codes_are_kept_as_keyed_hashes():
+    codes = twostep.new_recovery_codes()
+    assert len(codes) == len(set(codes)) == 10 and all(re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}", c) for c in codes)
+    h = twostep.recovery_hash(KEY, codes[0])
+    assert codes[0] not in h and len(h) == 64
+    assert twostep.recovery_hash(KEY, codes[0].lower().replace("-", " ")) == h           # typed loosely
+    assert twostep.recovery_hash(b"x" * 32, codes[0]) != h
+    assert twostep.looks_like_recovery(codes[0]) and not twostep.looks_like_recovery("123456")
+
+
+# ---- setting up -------------------------------------------------------------------------------------------------
+
+def test_the_qr_code_holds_the_standard_address():
+    uri = twostep.setup_uri(RFC_SECRET, "dr rivera")
+    assert uri == (f"otpauth://totp/Limber%3Adr%20rivera?secret={RFC_SECRET}&issuer=Limber"
+                   "&algorithm=SHA1&digits=6&period=30")
+    image = twostep.qr_data_url(uri)
+    assert image.startswith("data:image/svg+xml;base64,")
+    svg = base64.b64decode(image.split(",", 1)[1]).decode()
+    assert svg.startswith("<svg") and "script" not in svg.lower() and RFC_SECRET not in svg
+
+
+# ---- the flows, on the record (FR-015 to FR-019) ----------------------------------------------------------------
+
+from src.portal import access, accounts, admin  # noqa: E402
+from src.ptlog.store import SessionStore  # noqa: E402
+from tests.fixtures.golden.sequence import FixedClock  # noqa: E402
+
+PASSWORD = "correct horse battery"
+T0 = datetime(2026, 12, 31, 9, 0, 0)
+
+
+@pytest.fixture
+def world(tmp_db):
+    clock = FixedClock(T0)
+    with SessionStore(tmp_db, clock=clock).open() as s:
+        boss = admin.set_password(s, PASSWORD)                                   # "therapist": admin and therapist
+        theo = accounts.create_account(s, username="theo", display_name="Theo", password=PASSWORD, role="therapist")
+        s.add_patient("P-021")
+        kim = accounts.create_account(s, username="kim", display_name="Kim", password=PASSWORD, role="patient",
+                                      patient_id="P-021")
+        yield s, clock, access.LoginLimiter(clock=clock), boss, theo, kim
+
+
+def _now_code(s, account_id, clock, offset=0):
+    secret = twostep.unseal(KEY, s.two_step_get(account_id)["secret"])
+    return twostep.code_at(secret, twostep.step_of(clock()) + offset)
+
+
+def _turn_on(s, clock, account):
+    admin.two_step_begin(s, KEY, account)
+    codes = admin.two_step_confirm(s, KEY, account, _now_code(s, account.id, clock), clock)
+    clock.set(clock() + timedelta(seconds=31))                                   # the confirming code is spent
+    return s.account_get(account.id), codes
+
+
+def test_setting_up_shows_one_key_until_it_is_confirmed(world):
+    s, clock, limiter, boss, theo, kim = world
+    first = admin.two_step_begin(s, KEY, theo)
+    assert admin.two_step_begin(s, KEY, theo) == first                           # a reload shows the same QR code
+    assert first["uri"].startswith("otpauth://totp/Limber%3Atheo?secret=" + first["secret"])
+    assert s.account_get(theo.id).two_step is False                              # nothing is on yet
+    stored = s.two_step_get(theo.id)["secret"]
+    assert first["secret"] not in stored                                         # encrypted in the record
+    with pytest.raises(twostep.TwoStepError, match="did not match"):
+        admin.two_step_confirm(s, KEY, theo, "000000", clock)
+    assert s.account_get(theo.id).two_step is False
+
+
+def test_a_first_code_turns_it_on_and_gives_ten_recovery_codes_once(world):
+    s, clock, limiter, boss, theo, kim = world
+    admin.two_step_begin(s, KEY, theo)
+    codes = admin.two_step_confirm(s, KEY, theo, _now_code(s, theo.id, clock), clock)
+    assert s.account_get(theo.id).two_step is True and len(codes) == 10 and s.recovery_codes_left(theo.id) == 10
+    stored = [r[0] for r in s.conn.execute("SELECT code_hash FROM recovery_codes")]
+    assert not set(codes) & set(stored)
+    assert s.account_audit_list(1)[0]["event"] == "two_step_on"
+    with pytest.raises(twostep.TwoStepError, match="already on"):
+        admin.two_step_begin(s, KEY, s.account_get(theo.id))
+    with pytest.raises(twostep.TwoStepError):
+        admin.two_step_begin(s, KEY, kim)                                        # staff only
+
+
+def test_the_password_alone_opens_nothing(world):
+    """SC-005."""
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+    pending = needed.value.token
+    assert admin.signed_in(s, pending, clock) is None                            # not a sign-in
+    assert admin.second_step_account(s, pending, clock).id == theo.id
+    events = [e["event"] for e in s.admin_audit_list()]
+    assert "login_ok" not in events                                              # not signed in, so not recorded as such
+    token = admin.complete_second_step(s, KEY, pending, _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert admin.signed_in(s, token, clock).id == theo.id
+    assert admin.second_step_account(s, pending, clock) is None                  # the short sign-in is spent
+    assert s.admin_audit_list(1)[0]["event"] == "second_step_ok"
+
+
+def test_a_code_works_once_and_the_step_before_it_never_again(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    code = _now_code(s, theo.id, clock)
+
+    def pending():
+        with pytest.raises(admin.SecondStepNeeded) as needed:
+            admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+        return needed.value.token
+    assert admin.complete_second_step(s, KEY, pending(), code, "c", limiter, clock)
+    with pytest.raises(access.AccessDenied):
+        admin.complete_second_step(s, KEY, pending(), code, "c", limiter, clock)             # the same code again
+    with pytest.raises(access.AccessDenied):
+        admin.complete_second_step(s, KEY, pending(), _now_code(s, theo.id, clock, -1), "c", limiter, clock)
+    clock.set(clock() + timedelta(seconds=30))
+    assert admin.complete_second_step(s, KEY, pending(), _now_code(s, theo.id, clock), "c", limiter, clock)
+
+
+def test_a_recovery_code_signs_in_once(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, codes = _turn_on(s, clock, theo)
+
+    def pending():
+        with pytest.raises(admin.SecondStepNeeded) as needed:
+            admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+        return needed.value.token
+    assert admin.complete_second_step(s, KEY, pending(), codes[3].lower(), "c", limiter, clock)
+    assert s.recovery_codes_left(theo.id) == 9
+    with pytest.raises(access.AccessDenied):
+        admin.complete_second_step(s, KEY, pending(), codes[3], "c", limiter, clock)
+    with pytest.raises(access.AccessDenied):                                     # someone else's recovery code
+        admin.complete_second_step(s, KEY, pending(), "ABCDE-FGHJK", "c", limiter, clock)
+
+
+def test_five_wrong_codes_wait_like_a_wrong_password(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+    for _ in range(5):
+        with pytest.raises(access.AccessDenied):
+            admin.complete_second_step(s, KEY, needed.value.token, "000000", "c", limiter, clock)
+    with pytest.raises(access.LockedOut):
+        admin.complete_second_step(s, KEY, needed.value.token, _now_code(s, theo.id, clock), "c", limiter, clock)
+    events = [e["event"] for e in s.admin_audit_list()]
+    assert events.count("second_step_failed") == 5 and events[0] == "locked_out"
+
+
+def test_the_short_sign_in_runs_out_after_five_minutes(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+    clock.set(clock() + timedelta(minutes=5, seconds=1))
+    with pytest.raises(access.AccessDenied, match="ran out"):
+        admin.complete_second_step(s, KEY, needed.value.token, _now_code(s, theo.id, clock), "c", limiter, clock)
+
+
+def test_the_front_doors_pass_leads_to_the_code_step_too(world):
+    """FR-017: the door checked only the password."""
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    who = admin.check_password(s, PASSWORD, "c", limiter, username="theo")
+    a_pass = admin.issue_pass(s, who.id, clock=clock)
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.redeem_pass(s, a_pass, clock)
+    assert admin.signed_in(s, needed.value.token, clock) is None
+    assert admin.redeem_pass(s, a_pass, clock) is None                           # the pass is spent either way
+    plain = admin.redeem_pass(s, admin.issue_pass(s, boss.id, clock=clock), clock)           # an account without it
+    assert admin.signed_in(s, plain, clock).id == boss.id
+
+
+def test_turning_it_off_and_new_recovery_codes_each_need_a_code(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, codes = _turn_on(s, clock, theo)
+    with pytest.raises(access.AccessDenied):
+        admin.two_step_off(s, KEY, theo, "000000", "c", limiter, clock)
+    fresh = admin.two_step_new_recovery_codes(s, KEY, theo, _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert len(fresh) == 10 and not set(fresh) & set(codes) and s.recovery_codes_left(theo.id) == 10
+    clock.set(clock() + timedelta(seconds=31))
+    admin.two_step_off(s, KEY, theo, _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert s.account_get(theo.id).two_step is False and s.recovery_codes_left(theo.id) == 0
+    assert s.two_step_get(theo.id) == {"secret": None, "confirmed_at": None, "last_step": None}
+    assert admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")            # a password is enough again
+
+
+def test_the_clinic_can_require_it_and_then_it_cannot_be_turned_off(world):
+    s, clock, limiter, boss, theo, kim = world
+    assert admin.two_step_required(s) is False                                   # off unless an admin says so
+    with pytest.raises(accounts.NotAllowed):
+        admin.set_two_step_required(s, theo, True)
+    admin.set_two_step_required(s, boss, True)
+    admin.set_two_step_required(s, boss, True)                                   # saying it twice is recorded once
+    assert admin.two_step_required(s) is True
+    assert [e["event"] for e in s.account_audit_list()].count("two_step_required") == 1
+    theo, _ = _turn_on(s, clock, theo)
+    with pytest.raises(twostep.TwoStepError, match="requires"):
+        admin.two_step_off(s, KEY, theo, _now_code(s, theo.id, clock), "c", limiter, clock)
+    admin.set_two_step_required(s, boss, False)
+    assert s.account_audit_list(1)[0]["event"] == "two_step_optional"
+
+
+def test_an_admin_resets_a_lost_phone_and_the_person_is_signed_out(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username="theo")
+    token = admin.complete_second_step(s, KEY, needed.value.token, _now_code(s, theo.id, clock), "c", limiter, clock)
+    with pytest.raises(accounts.NotAllowed):
+        admin.two_step_reset(s, theo, theo.id)                                   # not an admin
+    with pytest.raises(twostep.TwoStepError):
+        admin.two_step_reset(s, boss, kim.id)                                    # a patient's account has none
+    admin.two_step_reset(s, boss, theo.id)
+    assert s.account_get(theo.id).two_step is False and admin.signed_in(s, token, clock) is None
+    assert s.account_audit_list(1)[0] == {"at": s._now(), "event": "two_step_reset", "actor": boss.id,
+                                          "subject": f"therapist:{theo.id}"}
+    admin.two_step_reset(s, None, boss.id)                                       # the command line on the clinic computer
+    assert s.account_audit_list(1)[0]["actor"] is None
+
+
+def test_patients_sign_in_as_before(world):
+    s, clock, limiter, boss, theo, kim = world
+    admin.set_two_step_required(s, boss, True)
+    assert accounts.patient_sign_in(s, "kim", PASSWORD, "phone", limiter, clock=clock)
+
+
+def test_nothing_secret_reaches_the_history(world):
+    s, clock, limiter, boss, theo, kim = world
+    secret = admin.two_step_begin(s, KEY, theo)["secret"]
+    codes = admin.two_step_confirm(s, KEY, theo, twostep.code_at(secret, twostep.step_of(clock())), clock)
+    dump = repr(s.account_audit_list()) + repr(s.admin_audit_list())
+    assert secret not in dump and not any(c in dump for c in codes)
+
+
+# ---- through the clinic app -------------------------------------------------------------------------------------
+
+from tests.clinic_helpers import H, KEY as APP_KEY, client, seed, sign_in  # noqa: E402
+
+
+def _app_code(db, clock, username, offset=0):
+    with SessionStore(db, clock=clock).open() as s:
+        account = s.account_by_username(username)
+        secret = twostep.unseal(APP_KEY, s.two_step_get(account.id)["secret"])
+    return twostep.code_at(secret, twostep.step_of(clock()) + offset)
+
+
+def _set_up(c, db, clock, username="therapist"):
+    """Set two-step up through the pages, as a person would; returns the recovery codes shown."""
+    page = c.get("/therapist/settings/two-step").text
+    assert 'src="data:image/svg+xml;base64,' in page and "Turn on two-step sign-in" in page
+    r = c.post("/therapist/api/me/two-step/confirm", json={"code": _app_code(db, clock, username)}, headers=H)
+    assert r.status_code == 200, r.text
+    clock.advance(31)
+    return r.json()["show"].split()
+
+
+def test_setting_it_up_in_my_settings(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        assert "Two-step sign-in</dt><dd>Off" in c.get("/therapist/settings").text
+        first = c.get("/therapist/settings/two-step").text
+        key_shown = re.search(r'<code class="code">([A-Z2-7 ]+)</code>', first).group(1)
+        assert c.get("/therapist/settings/two-step").text.count(key_shown) == 1           # the same key on a reload
+        wrong = c.post("/therapist/api/me/two-step/confirm", json={"code": "000000"}, headers=H)
+        assert wrong.status_code == 400 and "did not match" in wrong.json()["error"]
+        codes = _set_up(c, tmp_db, fake_clock)
+        assert len(codes) == 10
+        page = c.get("/therapist/settings/two-step").text
+        assert "Two-step sign-in is on" in page and "10 of 10 recovery codes left" in page and key_shown not in page
+        assert "Two-step sign-in</dt><dd>On" in c.get("/therapist/settings").text
+        assert "Two-step sign-in turned on" in c.get("/therapist/people/history").text
+
+
+def test_the_password_alone_reaches_only_the_code_page(tmp_db, fake_clock):
+    """SC-005, through the real routes."""
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+        c.post("/therapist/api/logout", json={}, headers=H)
+        c.cookies.delete("limber_known")
+        r = c.post("/therapist/api/login", json={"username": "therapist", "password": "correct horse battery",
+                                                 "next": "/therapist/patients/P-001"}, headers=H)
+        assert r.status_code == 200 and r.json() == {"redirect": "/therapist/signin/code?next=/therapist/patients/P-001",
+                                                     "second_step": True}
+        set_cookies = r.headers.get_list("set-cookie")
+        assert [h.split("=")[0] for h in set_cookies] == ["limber_staff_step"]     # no sign-in, no known device yet
+        assert "HttpOnly" in set_cookies[0] and "Max-Age=300" in set_cookies[0] and "Path=/therapist" in set_cookies[0]
+        for path in ("/therapist/dashboard", "/therapist/patients/P-001", "/therapist/settings", "/therapist/people"):
+            assert c.get(path, follow_redirects=False).status_code == 303, path
+        assert c.get("/therapist/api/me").status_code == 401
+        assert c.post("/therapist/api/patients/P-001/details", json={"label": "x", "notes": ""}, headers=H).status_code == 401
+        assert "Enter your code" in c.get("/therapist/signin/code").text
+        bad = c.post("/therapist/api/login/code", json={"code": "000000"}, headers=H)
+        assert bad.status_code == 401 and "did not work" in bad.json()["error"]
+        good = c.post("/therapist/api/login/code", json={"code": _app_code(tmp_db, fake_clock, "therapist"),
+                                                         "next": "/therapist/patients/P-001"}, headers=H)
+        assert good.status_code == 200 and good.json()["redirect"] == "/therapist/patients/P-001"
+        names = sorted(h.split("=")[0] for h in good.headers.get_list("set-cookie"))
+        assert names == ["limber_known", "limber_staff", "limber_staff_step"]       # signed in; the step cookie cleared
+        assert c.get("/therapist/patients/P-001").status_code == 200
+        history = c.get("/therapist/people/history?kind=signins").text
+        assert "Signed in with a code" in history and "Wrong sign-in code" in history
+
+
+def test_the_code_page_needs_a_password_first(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        r = c.get("/therapist/signin/code", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/therapist/signin"
+        none = c.post("/therapist/api/login/code", json={"code": "123456"}, headers=H)
+        assert none.status_code == 401 and "Start again with your password" in none.json()["error"]
+
+
+def test_the_front_doors_pass_lands_on_the_code_page(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+        c.post("/therapist/api/logout", json={}, headers=H)
+        with SessionStore(tmp_db, clock=fake_clock).open() as s:
+            a_pass = admin.issue_pass(s, s.account_by_username("therapist").id, clock=fake_clock)
+        r = c.get(f"/therapist/?pass={a_pass}", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/therapist/signin/code"
+        assert [h.split("=")[0] for h in r.headers.get_list("set-cookie")] == ["limber_staff_step"]
+        assert c.get("/therapist/dashboard", follow_redirects=False).status_code == 303
+        ok = c.post("/therapist/api/login/code", json={"code": _app_code(tmp_db, fake_clock, "therapist")}, headers=H)
+        assert ok.status_code == 200 and c.get("/therapist/dashboard").status_code == 200
+
+
+def test_a_recovery_code_signs_in_and_the_page_counts_them_down(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        codes = _set_up(c, tmp_db, fake_clock)
+        c.post("/therapist/api/logout", json={}, headers=H)
+        c.post("/therapist/api/login", json={"username": "therapist", "password": "correct horse battery"}, headers=H)
+        assert c.post("/therapist/api/login/code", json={"code": codes[0]}, headers=H).status_code == 200
+        assert "9 of 10 recovery codes left" in c.get("/therapist/settings/two-step").text
+        fresh = c.post("/therapist/api/me/two-step/recovery", json={"code": _app_code(tmp_db, fake_clock, "therapist")},
+                       headers=H)
+        assert fresh.status_code == 200 and len(fresh.json()["show"].split()) == 10
+        assert "10 of 10 recovery codes left" in c.get("/therapist/settings/two-step").text
+
+
+def test_when_the_clinic_requires_it_a_person_sets_it_up_before_anything_else(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)                                                                   # an admin and therapist
+        assert "Require two-step sign-in for all staff" in c.get("/therapist/people").text
+        assert c.post("/therapist/api/people/two-step-required", json={"required": True}, headers=H).status_code == 200
+        for path in ("/therapist/dashboard", "/therapist/patients/P-001", "/therapist/people", "/therapist/settings"):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/therapist/settings/two-step", path
+        api = c.post("/therapist/api/patients/P-001/details", json={"label": "x", "notes": ""}, headers=H)
+        assert api.status_code == 403 and api.json()["two_step_setup"] is True
+        page = c.get("/therapist/settings/two-step").text
+        assert "Your clinic requires two-step sign-in" in page
+        _set_up(c, tmp_db, fake_clock)
+        assert c.get("/therapist/dashboard").status_code == 200
+        assert "cannot be turned off" in c.get("/therapist/settings/two-step").text
+        off = c.post("/therapist/api/me/two-step/off", json={"code": _app_code(tmp_db, fake_clock, "therapist")}, headers=H)
+        assert off.status_code == 400 and "requires" in off.json()["error"]
+        c.post("/therapist/api/logout", json={}, headers=H)
+        sign_in(c, "rivera")                                                         # someone who has not set it up
+        assert c.get("/therapist/patients/P-002", follow_redirects=False).headers["location"] == "/therapist/settings/two-step"
+        assert c.post("/therapist/api/people/two-step-required", json={"required": False}, headers=H).status_code == 403
+        assert 'data.two_step_setup' in c.get("/therapist/static/clinic.js").text
+        assert 'form[data-signin-code]' in c.get("/therapist/static/clinic.js").text
+
+
+def test_an_admin_resets_a_colleague_and_only_an_admin(tmp_db, fake_clock):
+    made = seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c, "rivera")
+        _set_up(c, tmp_db, fake_clock, "rivera")
+        assert c.post(f"/therapist/api/people/accounts/{made['therapist'].id}/two-step/reset", json={}, headers=H).status_code == 403
+        c.post("/therapist/api/logout", json={}, headers=H)
+        sign_in(c)
+        people = c.get("/therapist/people").text
+        assert "Two-step sign-in</th>" in people and "Reset" in people
+        r = c.post(f"/therapist/api/people/accounts/{made['rivera'].id}/two-step/reset", json={}, headers=H)
+        assert r.status_code == 200 and "reset for Rivera" in r.json()["notice"]
+        assert "Two-step sign-in reset" in c.get("/therapist/people/history").text
+        c.post("/therapist/api/logout", json={}, headers=H)
+        assert sign_in(c, "rivera").json()["redirect"] == "/therapist/dashboard"     # the password is enough again
+
+
+def test_turning_it_off_needs_a_code(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+        assert c.post("/therapist/api/me/two-step/off", json={"code": "000000"}, headers=H).status_code == 400
+        r = c.post("/therapist/api/me/two-step/off", json={"code": _app_code(tmp_db, fake_clock, "therapist")}, headers=H)
+        assert r.status_code == 200
+        assert "Two-step sign-in</dt><dd>Off" in c.get("/therapist/settings").text
+
+
+def test_the_command_line_resets_it_on_the_clinic_computer(tmp_db, fake_clock, monkeypatch, capsys):
+    import argparse
+    from interfaces import cli
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+    monkeypatch.setenv("PTASSIST_DB", str(tmp_db))
+    assert cli.cmd_portal(argparse.Namespace(portal_cmd="admin", admin_cmd="reset-two-step", username="nobody")) == 1
+    assert cli.cmd_portal(argparse.Namespace(portal_cmd="admin", admin_cmd="reset-two-step", username="Therapist")) == 0
+    assert "Two-step sign-in is reset for therapist" in capsys.readouterr().out
+    with SessionStore(tmp_db).open() as s:
+        assert s.account_by_username("therapist").two_step is False
+        assert s.account_audit_list(1)[0]["event"] == "two_step_reset" and s.account_audit_list(1)[0]["actor"] is None
