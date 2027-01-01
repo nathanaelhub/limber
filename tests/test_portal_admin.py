@@ -68,10 +68,13 @@ class TestPassesAndSignIns:
     def test_sign_in_lasts_eight_hours_and_ends_on_sign_out_or_password_change(self, store, fake_clock):
         admin.set_password(store, PASSWORD)
         token = admin.sign_in(store, PASSWORD, "c", access.LoginLimiter(clock=fake_clock), clock=fake_clock)
-        fake_clock.advance(7 * 3600)
-        assert admin.signed_in(store, token, clock=fake_clock)
-        fake_clock.advance(2 * 3600)
-        assert not admin.signed_in(store, token, clock=fake_clock)
+        for _ in range(21):                                     # seven hours of work, never idle for 30 minutes
+            fake_clock.advance(20 * 60)                         # (spec 024: tests/test_idle_signout_024.py)
+            assert admin.signed_in(store, token, clock=fake_clock)
+        for _ in range(6):                                      # two more: past the eight hours, active or not
+            fake_clock.advance(20 * 60)
+            still = admin.signed_in(store, token, clock=fake_clock)
+        assert not still
         token = admin.sign_in(store, PASSWORD, "c", access.LoginLimiter(clock=fake_clock), clock=fake_clock)
         admin.sign_out(store, token, "c")
         assert not admin.signed_in(store, token, clock=fake_clock)

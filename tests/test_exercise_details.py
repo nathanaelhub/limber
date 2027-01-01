@@ -65,7 +65,7 @@ def store(tmp_db):
 
 def test_v19_adds_the_three_columns(store):
     s, _ = store
-    assert SCHEMA_VERSION == 19 and [v for v, _ in MIGRATIONS][-1] == 19
+    assert SCHEMA_VERSION >= 19 and [v for v, _ in MIGRATIONS][-1] == SCHEMA_VERSION
     cols = lambda t: {r[1] for r in s.conn.execute(f"PRAGMA table_info({t})")}
     assert "exercise_details" in cols("assignments")
     assert "requested_starts_at" in cols("appointments")

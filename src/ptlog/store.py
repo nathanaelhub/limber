@@ -71,7 +71,7 @@ from .models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -789,6 +789,77 @@ CREATE TABLE IF NOT EXISTS coach_turns (
 CREATE INDEX IF NOT EXISTS idx_coach_turns_patient ON coach_turns(patient_id, asked_at);
 """
 
+# v20 (spec 024): one upgrade for the whole feature, so the hosted demo is reset once.
+# - Staff sign-ins gain the time of last activity (the idle limit) and a `second_step` kind (two-step sign-in). The
+#   table holds only sign-ins, so it is dropped and made again: everyone signs in once more after the upgrade.
+# - `record_views`: who opened which patient's record. No foreign keys on purpose: a row outlives the account and
+#   the patient.
+# - Patients can be archived and erased; accounts can hold an encrypted two-step key; recovery codes are hashes.
+# - The two history tables lose their fixed list of event names (SQLite cannot add to a CHECK): the list now lives
+#   in ACCOUNT_EVENTS and SIGNIN_EVENTS below. Nothing refers to either table, so each is copied and renamed.
+SCHEMA_V20_SQL = """
+DROP TABLE admin_signins;
+CREATE TABLE admin_signins (
+    token_hash    TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN ('pass', 'signin', 'second_step')),
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    last_seen_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS record_views (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          TEXT NOT NULL,
+    account_id  INTEGER NOT NULL,
+    patient_id  TEXT,
+    area        TEXT NOT NULL,
+    how         TEXT NOT NULL CHECK (how IN ('view', 'change', 'export', 'live'))
+);
+CREATE INDEX IF NOT EXISTS idx_record_views_patient ON record_views(patient_id, id);
+CREATE INDEX IF NOT EXISTS idx_record_views_account ON record_views(account_id, id);
+ALTER TABLE patients ADD COLUMN archived_at TEXT;
+ALTER TABLE patients ADD COLUMN archived_by INTEGER;
+ALTER TABLE patients ADD COLUMN erased_at TEXT;
+ALTER TABLE patients ADD COLUMN erased_by INTEGER;
+ALTER TABLE accounts ADD COLUMN totp_secret TEXT;
+ALTER TABLE accounts ADD COLUMN totp_confirmed_at TEXT;
+ALTER TABLE accounts ADD COLUMN totp_last_step INTEGER;
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    code_hash   TEXT NOT NULL,
+    used_at     TEXT,
+    PRIMARY KEY (account_id, code_hash)
+);
+CREATE TABLE account_audit_v20 (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at       TEXT NOT NULL,
+    event    TEXT NOT NULL,
+    actor    INTEGER,
+    subject  TEXT
+);
+INSERT INTO account_audit_v20 (id, at, event, actor, subject) SELECT id, at, event, actor, subject FROM account_audit;
+DROP TABLE account_audit;
+ALTER TABLE account_audit_v20 RENAME TO account_audit;
+CREATE TABLE admin_audit_v20 (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          TEXT NOT NULL,
+    event       TEXT NOT NULL,
+    client      TEXT,
+    account_id  INTEGER
+);
+INSERT INTO admin_audit_v20 (id, at, event, client, account_id) SELECT id, at, event, client, account_id FROM admin_audit;
+DROP TABLE admin_audit;
+ALTER TABLE admin_audit_v20 RENAME TO admin_audit;
+"""
+
+# The events each history table takes (spec 024, FR-020). An unknown name is a mistake in the code, so it raises.
+ACCOUNT_EVENTS = ("account_created", "invite_created", "invite_used", "invite_revoked", "account_disabled",
+                  "account_enabled", "patient_reassigned", "prefs_changed",
+                  "patient_archived", "patient_restored", "patient_erased",
+                  "two_step_on", "two_step_off", "two_step_reset", "two_step_required", "two_step_optional")
+SIGNIN_EVENTS = ("password_set", "password_cleared", "login_ok", "login_failed", "locked_out", "logout",
+                 "idle_signout", "second_step_ok", "second_step_failed")
+
 MIGRATIONS: List[tuple] = [
     (1, SCHEMA_V1_SQL),
     (2, SCHEMA_V2_SQL),
@@ -809,6 +880,7 @@ MIGRATIONS: List[tuple] = [
     (17, SCHEMA_V17_SQL),
     (18, SCHEMA_V18_SQL),
     (19, SCHEMA_V19_SQL),
+    (20, SCHEMA_V20_SQL),
 ]
 
 
@@ -2238,6 +2310,8 @@ class SessionStore:
         return cur.rowcount > 0
 
     def account_audit_add(self, event: str, actor: Optional[int], subject: Optional[str] = None) -> None:
+        if event not in ACCOUNT_EVENTS:
+            raise ValueError(f"Unknown account event {event!r}")
         self.conn.execute("INSERT INTO account_audit (at, event, actor, subject) VALUES (?, ?, ?, ?)",
                           (self._now(), event, actor, subject))
         self.conn.commit()
@@ -2250,16 +2324,23 @@ class SessionStore:
     # therapist sign-in tokens (feature 007, US6; per account since feature 016)
 
     def admin_token_add(self, token_hash: str, kind: str, expires_at: datetime, account_id: int) -> None:
-        self.conn.execute("DELETE FROM admin_signins WHERE expires_at <= ?", (self._now(),))
-        self.conn.execute("INSERT INTO admin_signins (token_hash, kind, account_id, created_at, expires_at) "
-                          "VALUES (?, ?, ?, ?, ?)", (token_hash, kind, account_id, self._now(), expires_at.isoformat()))
+        now = self._now()
+        self.conn.execute("DELETE FROM admin_signins WHERE expires_at <= ?", (now,))
+        self.conn.execute("INSERT INTO admin_signins (token_hash, kind, account_id, created_at, expires_at, "
+                          "last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+                          (token_hash, kind, account_id, now, expires_at.isoformat(), now))
         self.conn.commit()
 
     def admin_token_get(self, token_hash: str) -> Optional[tuple]:
-        """(kind, expires_at, account_id)."""
-        row = self.conn.execute("SELECT kind, expires_at, account_id FROM admin_signins WHERE token_hash = ?",
-                                (token_hash,)).fetchone()
-        return (row["kind"], row["expires_at"], row["account_id"]) if row else None
+        """(kind, expires_at, account_id, last_seen_at)."""
+        row = self.conn.execute("SELECT kind, expires_at, account_id, last_seen_at FROM admin_signins "
+                                "WHERE token_hash = ?", (token_hash,)).fetchone()
+        return (row["kind"], row["expires_at"], row["account_id"], row["last_seen_at"]) if row else None
+
+    def admin_token_touch(self, token_hash: str, at: datetime) -> None:
+        """The staff member did something: the idle limit counts from here (spec 024, FR-005)."""
+        self.conn.execute("UPDATE admin_signins SET last_seen_at = ? WHERE token_hash = ?", (at.isoformat(), token_hash))
+        self.conn.commit()
 
     def admin_token_delete(self, token_hash: str) -> bool:
         cur = self.conn.execute("DELETE FROM admin_signins WHERE token_hash = ?", (token_hash,))
@@ -2271,6 +2352,8 @@ class SessionStore:
     UNKNOWN_USERNAME = 0
 
     def admin_audit_add(self, event: str, client: Optional[str] = None, account_id: Optional[int] = None) -> None:
+        if event not in SIGNIN_EVENTS:
+            raise ValueError(f"Unknown sign-in event {event!r}")
         self.conn.execute("INSERT INTO admin_audit (at, event, client, account_id) VALUES (?, ?, ?, ?)",
                           (self._now(), event, client, account_id))
         self.conn.commit()

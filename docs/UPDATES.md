@@ -2,6 +2,29 @@
 
 ---
 
+## Update 30 — 2026-12-31 — Staff Are Signed Out After 30 Minutes Without Activity
+
+Feature spec: `specs/024-clinic-security/` (Story 2, FR-005, FR-006, and the one upgrade, FR-020).
+
+**This is schema v20.** A local record upgrades by itself the next time Limber starts, and every staff member signs
+in once more. The hosted demo needs `deploy demo-reset` when it moves to this version; until then it stays on the
+`release/showing` branch.
+
+- **The idle limit**: a staff sign-in ends after 30 minutes with no page opened and nothing saved. It still ends 8
+  hours after it began, whatever happens.
+- **An open page does not keep you signed in.** The page checks the Needs-you count once a minute; that check no
+  longer counts as activity. When it finds the 30 minutes are up, the page goes to the sign-in screen by itself,
+  so a laptop left open stops showing the caseload.
+- **A live session does count**, for as long as it runs.
+- **Signing in again** says "You were signed out after 30 minutes without activity" and returns you to the page
+  you were on. People → History records it.
+- **One upgrade for the rest of spec 024**: v20 also adds what the next three changes need (who opened which
+  record, archive and erase, two-step sign-in), so the record is upgraded once.
+- **History events** are no longer limited by the database to a fixed list; the list lives in the code
+  (`ACCOUNT_EVENTS` and `SIGNIN_EVENTS` in `src/ptlog/store.py`), and an unknown name is refused there.
+
+---
+
 ## Update 29 — 2026-12-31 — Nobody Can Lock the Clinic Out of Signing In
 
 Feature spec: `specs/024-clinic-security/` (Story 1, FR-001 to FR-004). No reset needed.

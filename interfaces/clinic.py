@@ -128,13 +128,20 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     def html(text: str, status: int = 200) -> HTMLResponse:
         return HTMLResponse(text, status_code=status, headers={"Cache-Control": "no-store"})
 
-    def refuse(status: int, kind: str, request: Request, account: Optional[Account], classes: str) -> Response:
+    def refuse(status: int, kind: str, request: Request, account: Optional[Account], classes: str,
+               idle: bool = False) -> Response:
+        """`idle`: this request is the one that found the sign-in had run out for lack of activity, so the person
+        is told why (spec 024, FR-006)."""
         if kind == "api":
             message = "Sign in again to carry on." if status == 401 else "This is not part of your role."
+            if idle:
+                return json_response({"error": f"{admin.IDLE_MESSAGE} {message}", "signed_out": True, "idle": True},
+                                     status)
             return json_response({"error": message, "signed_out": status == 401}, status)
         if status == 401:
             target = signin.safe_next(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
-            where = f"{PREFIX}/signin" + (f"?next={quote(target, safe='/')}" if target else "")
+            query = ([f"next={quote(target, safe='/')}"] if target else []) + (["idle=1"] if idle else [])
+            where = f"{PREFIX}/signin" + (f"?{'&'.join(query)}" if query else "")
             return RedirectResponse(where, status_code=303, headers={"Cache-Control": "no-store"})
         return html(shell.refused(account, classes), 403)
 
@@ -144,19 +151,21 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         return json_response({"error": "Not found."}, 404)
 
     def clinic_route(path: str, handler: Callable[[Ctx], Response], need: str, methods=("GET",),
-                     kind: str = "page", files: bool = False, max_body: Optional[int] = None) -> None:
-        """Register a route under /therapist with the role it needs. The only way a route is added."""
+                     kind: str = "page", files: bool = False, max_body: Optional[int] = None,
+                     passive: bool = False) -> None:
+        """Register a route under /therapist with the role it needs. The only way a route is added. `passive`: a
+        request the page makes by itself, which is not the person doing something (spec 024, FR-005)."""
         if need not in signin.NEEDS:
             raise ValueError(f"{path}: a route needs one of {', '.join(signin.NEEDS)}")
         full = PREFIX + path
 
         def run(request: Request, body: Any) -> Response:
             with open_store() as store:
-                account = signin.account_for(store, request.cookies.get(signin.COOKIE), clock)
+                account, idle = signin.check(store, request.cookies.get(signin.COOKIE), clock, active=not passive)
                 classes = clinic_prefs.classes(ptaccounts.get_prefs(store, account.id)) if account else ""
                 status = signin.require(account, need)
                 if status:
-                    return refuse(status, kind, request, account, classes)
+                    return refuse(status, kind, request, account, classes, idle=idle)
                 ptaccounts.restrict(store, account)          # always: no handler sees an unrestricted store
                 badge = None
                 if kind == "page" and account is not None and account.role == "therapist":
@@ -226,7 +235,9 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
             return RedirectResponse(signin.safe_next(ctx.request.query_params.get("next"))
                                     or f"{PREFIX}/", status_code=303)
         note = ("That sign-in link had already been used or was too old. Sign in here instead."
-                if ctx.request.query_params.get("expired") else "")
+                if ctx.request.query_params.get("expired") else
+                f"{admin.IDLE_MESSAGE} Sign in to carry on where you were."
+                if ctx.request.query_params.get("idle") else "")
         return html(shell.sign_in(admin.password_is_set(ctx.store), note=note))
 
     def login(ctx: Ctx) -> Response:
@@ -478,7 +489,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     def needs_count(ctx: Ctx) -> Response:
         return json_response({"count": len(clinic_inbox.needs_you(ctx.store))})
 
-    clinic_route("/api/needs", needs_count, "therapist", kind="api")
+    clinic_route("/api/needs", needs_count, "therapist", kind="api", passive=True)    # the page asks by itself
     clinic_route("/inbox", inbox_page, "therapist")
     clinic_route("/inbox/{patient_id}", conversation_page, "therapist")
     clinic_route(api + "/read", mark_read, "therapist", methods=("POST",), kind="api")
