@@ -52,8 +52,10 @@ username from another address and for another username from the first address: b
    address for that username, **Then** it waits one minute, doubling with each further failure (as today).
 2. **Given** that lock, **When** someone signs in to a different account from the same address, or to the same
    account from another address, **Then** they are not held back.
-3. **Given** failures for one username from many addresses (20 in 15 minutes), **When** a device that account has
-   never signed in from tries, **Then** it waits; a device the account has signed in from before does not.
+3. **Given** failures for one username from many addresses (20 in 15 minutes), or 30 failures from one address
+   whatever the username, **When** a device that account has never signed in from tries, **Then** it waits; a
+   device the account has signed in from before does not. That device is held back only by its own wrong
+   passwords for that username.
 4. **Given** any number of failed password sign-ins, **Then** nobody else's sign-in is paused. The pause for
    everyone remains only for access-code guessing, and only holds back access-code sign-ins.
 
@@ -143,11 +145,15 @@ opens nothing; a correct code does; the same code a second time does not; a reco
 - **FR-001**: A failed password sign-in is counted under three keys: address and username together (5 in 15
   minutes), the address alone (30 in 15 minutes), and the username alone (20 in 15 minutes). Reaching a limit
   holds that key for one minute, doubling with each further failure.
-- **FR-002**: The username-alone hold applies only to devices that account has not signed in from. A successful
-  sign-in leaves a "known device" cookie for that account: signed with the server key, 90 days, `HttpOnly`,
-  holding account numbers and nothing else. A forged or expired cookie counts as none.
+- **FR-002**: The address-alone and username-alone holds apply only to devices that account has not signed in
+  from; such a device keeps the address-and-username limit. A successful sign-in leaves a "known device" cookie
+  for that account: signed with the server key, 90 days, `HttpOnly`, holding up to eight account numbers and
+  nothing else. A forged, altered or expired cookie counts as none, and the cookie opens nothing by itself.
+  A correct sign-in clears the address-and-username count; the other two run out with time.
 - **FR-003**: The pause for everyone (30 failures in a minute) counts failed access-code sign-ins only and holds
-  back access-code sign-ins only.
+  back access-code sign-ins only. The access-code door keeps its own limit per address (5 in 15 minutes), apart
+  from the password limits: wrong passwords from an address do not hold back access codes from it, or the
+  reverse.
 - **FR-004**: These rules are the same in one process and on the hosted demo, where the counts live in the record.
 
 **Idle sign-out (Story 2)**
