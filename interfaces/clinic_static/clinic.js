@@ -20,8 +20,9 @@
       throw new Error("signed out");
     }
     if (response.status === 403 && data.two_step_setup) {       // the clinic requires two-step sign-in (spec 024)
-      location.assign(BASE + "/settings/two-step");
-      throw new Error("set up two-step sign-in");
+      // Not from the set-up page itself: the page's own once-a-minute check would reload it under the person.
+      if (location.pathname !== BASE + "/settings/two-step") location.assign(BASE + "/settings/two-step");
+      throw new Error(data.error || "Set up two-step sign-in to carry on.");
     }
     if (!response.ok) throw Object.assign(new Error(data.error || "That did not work. Try again."), { data });
     return data;

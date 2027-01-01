@@ -130,24 +130,26 @@ def two_step(account: Account, classes: str, required: bool, qr: str = "", key_t
     """My settings, two-step sign-in (spec 024, Story 5): set it up with a QR code or the key and a first code;
     once on, turn it off or make new recovery codes, each with a current code."""
     from src.clinic.patients_view import field, form
-    code_field = field("Six-digit code from the app", "code", "", extra=' inputmode="numeric" autocomplete="one-time-code" '
+    code_field = field("Six-digit code", "code", "", extra=' inputmode="numeric" autocomplete="one-time-code" '
                        'maxlength="12" required', cls="w-day")
     must = ('<div class="notice info"><div class="stack tight"><h3>Your clinic requires two-step sign-in</h3>'
             '<p>Set it up here to carry on. It takes about a minute.</p></div></div>'
             if required and not account.two_step else "")
     if not account.two_step:
-        body = (must + '<ol class="steps stack">'
-                '<li><span class="strong">Install an authenticator app</span> on your phone if you have none: Google '
-                'Authenticator, Microsoft Authenticator, 1Password and Authy all work.</li>'
-                '<li><span class="strong">Scan this code</span> with the app, or type the key in by hand.'
+        body = (must + '<ol class="lines plain-list">'
+                '<li><div class="stack tight"><p><span class="strong">1. Install an authenticator app</span> on your '
+                'phone if you have none: Google Authenticator, Microsoft Authenticator, 1Password and Authy all work.'
+                '</p></div></li>'
+                '<li><div class="stack tight"><p><span class="strong">2. Scan this code</span> with the app, or type '
+                'the key in by hand.</p>'
                 f'<div class="rowflex top-row"><img class="qr" src="{escape(qr)}" width="220" height="220" '
                 'alt="QR code for your authenticator app. If you cannot scan it, type the key shown beside it.">'
                 f'<div class="stack tight"><span class="small dim">Key</span><code class="code">{escape(key_text)}</code>'
-                '<span class="small dim">Account: Limber. Type: time-based.</span></div></div></li>'
-                '<li><span class="strong">Enter the six digits the app shows.</span> That proves the app is set '
-                'up, and turns two-step sign-in on.'
+                '<span class="small dim">Account: Limber. Type: time-based.</span></div></div></div></li>'
+                '<li><div class="stack tight"><p><span class="strong">3. Enter the six digits the app shows.</span> '
+                'That proves the app is set up, and turns two-step sign-in on.</p>'
                 + form("/api/me/two-step/confirm", code_field, "Turn on two-step sign-in", result=True)
-                + '</li></ol><p class="hint">After this, signing in asks for your password and then a code from the '
+                + '</div></li></ol><p class="hint">After this, signing in asks for your password and then a code from the '
                 'app. You will get ten recovery codes to keep for the day your phone is not with you.</p>')
     else:
         off = ('<p class="small dim">This clinic requires two-step sign-in, so it cannot be turned off.</p>' if required

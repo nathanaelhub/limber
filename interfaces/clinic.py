@@ -179,8 +179,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                 status = signin.require(account, need)
                 if status:
                     return refuse(status, kind, request, account, classes, idle=idle)
-                if (need != "public" and account is not None and not account.two_step
-                        and path not in two_step_open and admin.two_step_required(store)):
+                if need != "public" and path not in two_step_open and admin.must_set_up_two_step(store, account):
                     # The clinic requires two-step sign-in and this person has not set it up: that first.
                     if kind == "api":
                         return json_response({"error": "Set up two-step sign-in to carry on. Your clinic requires it.",
@@ -1322,6 +1321,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     def _staff_for(token: Optional[str]) -> Optional[Account]:
         with open_store() as store:
             account = signin.account_for(store, token, clock)
+            if admin.must_set_up_two_step(store, account):   # the socket sits outside the page wrapper: same rule
+                return None
         return account if signin.require(account, "therapist") is None else None
 
     def _may_see(account: Account, patient_id: Any) -> bool:

@@ -209,6 +209,12 @@ def two_step_required(store: SessionStore) -> bool:
     return store.clinic_setting(REQUIRED_SETTING, "0") == "1"
 
 
+def must_set_up_two_step(store: SessionStore, account: Optional[Account]) -> bool:
+    """The clinic requires two-step sign-in and this staff member has not set it up (spec 024, FR-018). Every way
+    into the clinic app asks this: the page wrapper, and the live-session socket beside it."""
+    return account is not None and not account.two_step and two_step_required(store)
+
+
 def set_two_step_required(store: SessionStore, actor: Account, on: bool) -> None:
     if actor is None or not actor.is_admin or actor.status != "active":
         raise accounts.NotAllowed()

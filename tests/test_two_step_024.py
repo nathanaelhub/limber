@@ -446,6 +446,8 @@ def test_when_the_clinic_requires_it_a_person_sets_it_up_before_anything_else(tm
         assert c.get("/therapist/patients/P-002", follow_redirects=False).headers["location"] == "/therapist/settings/two-step"
         assert c.post("/therapist/api/people/two-step-required", json={"required": False}, headers=H).status_code == 403
         assert 'data.two_step_setup' in c.get("/therapist/static/clinic.js").text
+        # The set-up page's own once-a-minute check must not send the page to itself and wipe a half-typed code.
+        assert 'location.pathname !== BASE + "/settings/two-step"' in c.get("/therapist/static/clinic.js").text
         assert 'form[data-signin-code]' in c.get("/therapist/static/clinic.js").text
 
 
@@ -491,3 +493,25 @@ def test_the_command_line_resets_it_on_the_clinic_computer(tmp_db, fake_clock, m
     with SessionStore(tmp_db).open() as s:
         assert s.account_by_username("therapist").two_step is False
         assert s.account_audit_list(1)[0]["event"] == "two_step_reset" and s.account_audit_list(1)[0]["actor"] is None
+
+
+def test_the_requirement_also_closes_the_live_session_socket(tmp_db, fake_clock):
+    """The socket is registered outside the page wrapper, so it needs the same rule said to it (FR-018)."""
+    import json
+    from starlette.websockets import WebSocketDisconnect
+    seed(tmp_db, fake_clock)
+    start = json.dumps({"type": "start", "patient_id": "P-001", "exercise": "squat", "target_reps": 10})
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        with c.websocket_connect("/therapist/ws/live", headers=H) as ws:      # nothing required yet: it opens
+            ws.send_text(start)
+            assert ws.receive_json()["type"] == "state"
+        assert c.post("/therapist/api/people/two-step-required", json={"required": True}, headers=H).status_code == 200
+        with pytest.raises(WebSocketDisconnect):                              # required, and not set up
+            with c.websocket_connect("/therapist/ws/live", headers=H) as ws:
+                ws.send_text(start)
+                ws.receive_json()
+        _set_up(c, tmp_db, fake_clock)
+        with c.websocket_connect("/therapist/ws/live", headers=H) as ws:      # set up: it opens again
+            ws.send_text(start)
+            assert ws.receive_json()["type"] == "state"

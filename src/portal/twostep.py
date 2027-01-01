@@ -142,7 +142,8 @@ def qr_data_url(text: str) -> str:
     import io
     import segno
     out = io.BytesIO()
-    segno.make(text, error="m").save(out, kind="svg", scale=5, border=2, xmldecl=False, nl=False)
+    segno.make(text, error="m").save(out, kind="svg", scale=5, border=4, dark="#000000", light="#ffffff",
+                                    xmldecl=False, nl=False)          # black on white with a full quiet zone
     return "data:image/svg+xml;base64," + base64.b64encode(out.getvalue()).decode()
 
 
