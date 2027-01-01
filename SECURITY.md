@@ -42,6 +42,6 @@ Testing against the hosted demo is welcome within these limits:
 
 - **Secrets**: GitHub secret scanning and push protection are on for this repository.
 - **Dependencies**: every CI run audits the installed packages and the hosted demo's requirements against known
-  vulnerabilities (`pip-audit`), and GitHub's dependency alerts are on. Advisories that do not apply are listed
-  with the reason in `.github/workflows/tests.yml`.
+  vulnerabilities (`pip-audit`), and a finding blocks the merge. GitHub's dependency alerts are on. Advisories
+  that do not apply are listed with the reason in `.github/workflows/tests.yml`.
 - **Tests**: every change reaches `main` through a pull request with the full test suite.
