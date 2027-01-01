@@ -36,7 +36,7 @@ from interfaces import web_common  # noqa: E402
 from interfaces.web_common import json_response  # noqa: E402
 from src.clinic import nav, prefs as clinic_prefs, shell, signin  # noqa: E402
 from src.clinic import inbox as clinic_inbox, inbox_view  # noqa: E402
-from src.clinic import assist_view, patients as clinic_patients, patients_view  # noqa: E402
+from src.clinic import access_log, assist_view, patients as clinic_patients, patients_view  # noqa: E402
 from src.clinic import people as clinic_people, schedule as clinic_schedule, schedule_people_view  # noqa: E402
 from src.clinic import records as clinic_records, records_view  # noqa: E402
 from src.clinic import review as clinic_review, review_view  # noqa: E402
@@ -158,6 +158,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         if need not in signin.NEEDS:
             raise ValueError(f"{path}: a route needs one of {', '.join(signin.NEEDS)}")
         full = PREFIX + path
+        # Spec 024, FR-008: every route says what opening it discloses. A route nobody has classified stops the app.
+        opens = access_log.for_route(path, methods)
 
         def run(request: Request, body: Any) -> Response:
             with open_store() as store:
@@ -171,7 +173,10 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                 if kind == "page" and account is not None and account.role == "therapist":
                     badge = shell.BADGE.set(len(clinic_inbox.needs_you(store)))
                 try:
-                    return handler(Ctx(request, store, account, classes, body))
+                    response = handler(Ctx(request, store, account, classes, body))
+                    if opens is not None and account is not None and response.status_code < 400:
+                        access_log.record(store, account.id, opens, request.method, request.path_params, body)
+                    return response
                 except (NotYours, PatientNotFoundError, PlanNotFound, SessionNotFoundError):
                     # Another therapist's patient, plan, message, visit or file is answered as if it didn't exist.
                     return not_found(kind, account, classes)
@@ -579,7 +584,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                            for h in store.portal_audit_list(pid, limit=20)]
                 body = patients_view.details(patient, store.get_discharge(pid), store.diary_enabled(pid),
                                              store.medication_list(pid), clinic_patients.access_line(status),
-                                             status.state == "active", history)
+                                             status.state == "active", history,
+                                             opened=access_log.lines_for_patient(store, pid))
             pane = patients_view.patient_pane(pid, clinic_patients.header(store, pid, now.date()), tab,
                                               ptmessages.unread_count(store, pid, "therapist"), body,
                                               ai=ai_config.available())
@@ -1220,6 +1226,11 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                 return False
         return True
 
+    def _log_live(account_id: int, patient_id: str) -> None:
+        """A live session began: who ran it, for whom (spec 024, Story 3). A resumed segment is the same session."""
+        with open_store() as store:
+            access_log.record(store, account_id, access_log.LIVE, "WS", {}, {"patient_id": patient_id})
+
     async def live_socket(ws: WebSocket):
         """The therapist's browser sends body points; the engine answers with what it sees (019 slice 7)."""
         token = ws.cookies.get(signin.COOKIE)
@@ -1271,6 +1282,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                                     session = await run_in_threadpool(lambda: clinic_live.ClinicLiveSession.start(
                                         db_path, patient_id, message.get("exercise"), message.get("target_reps"),
                                         message.get("pose_model"), clock=clock))
+                                    await run_in_threadpool(_log_live, account.id, patient_id)
                                 else:
                                     session = await run_in_threadpool(lambda: clinic_live.ClinicLiveSession.resume(
                                         db_path, patient_id, message.get("session_id"), message.get("pose_model"),

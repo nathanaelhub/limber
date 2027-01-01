@@ -2,6 +2,26 @@
 
 ---
 
+## Update 31 — 2026-12-31 — Who Opened Which Record
+
+Feature spec: `specs/024-clinic-security/` (Story 3, FR-007 to FR-009). Uses the v20 upgrade from Update 30.
+
+- **What is recorded**: each time a staff member opens or changes one patient's record, exports from it, or runs a
+  live session. One row: the time, the staff member, the patient code, the area (Overview, Exercises, Session log,
+  Conversation, and so on), and whether it was a view, a change, an export or a live session. Nothing clinical.
+- **Lists too**: opening the Dashboard, Patients, Inbox, Schedule, Tracker, Review or Sessions writes one row
+  that says the person opened that list, with no patient.
+- **Where to read it**:
+  - a therapist: the patient's Details tab, under "Who has opened this record";
+  - an admin: People → History, with "Record access" chosen. Patients appear by code only.
+- **It cannot be edited**, and the rows stay when the patient or the staff account is removed.
+- **The same view is written once a minute** at most for the same person, patient and area, so a page reload does
+  not fill the record. Every change and every export is written.
+- **For developers**: every clinic route is classified in `src/clinic/access_log.py`. The app will not start if a
+  route it registers is missing from that table, so add the line when you add a route.
+
+---
+
 ## Update 30 — 2026-12-31 — Staff Are Signed Out After 30 Minutes Without Activity
 
 Feature spec: `specs/024-clinic-security/` (Story 2, FR-005, FR-006, and the one upgrade, FR-020).

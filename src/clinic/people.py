@@ -106,7 +106,8 @@ def expires_words(iso: str, now: datetime) -> str:
 # ----------------------------------------------------------------------------- History (feature 021 N4)
 
 PAGE = 200
-KINDS = (("all", "Everything"), ("accounts", "Account changes"), ("signins", "Staff sign-ins"))
+KINDS = (("all", "Accounts and sign-ins"), ("accounts", "Account changes"), ("signins", "Staff sign-ins"),
+         ("access", "Record access"))
 _ACCOUNT_EVENTS = {
     "account_created": "Account created", "invite_created": "Invite created", "invite_used": "Invite used",
     "invite_revoked": "Invite revoked", "account_disabled": "Account disabled", "account_enabled": "Account re-enabled",
@@ -159,8 +160,9 @@ def _signin_who(store: SessionStore, account_id) -> str:
 
 
 def history(store: SessionStore, actor: Account, kind: str = "all", page: int = 0) -> dict:
-    """Account changes and staff sign-in events, newest first, PAGE rows at a time, with names resolved. No clinical
-    field and no patient access history (that stays on the patient's page). Admins only."""
+    """Account changes and staff sign-in events, or (kind "access") which staff member opened which patient's
+    record: newest first, PAGE rows at a time, with names resolved. No clinical field; a patient appears by code
+    only. A patient's own sign-ins stay on the patient's page. Admins only."""
     _require_admin(actor)
     kind, page = kind_key(kind), max(0, int(page or 0))
     want = (page + 1) * PAGE + 1                          # one more than shown, to know whether older rows exist
@@ -175,6 +177,12 @@ def history(store: SessionStore, actor: Account, kind: str = "all", page: int = 
             for r in store.admin_audit_list(want):
                 rows.append({"at": r["at"], "kind": "Sign-in", "what": _SIGNIN_EVENTS.get(r["event"], r["event"]),
                              "who": _signin_who(store, r.get("account_id")), "subject": ""})
+        if kind == "access":                               # who opened which record (spec 024, Story 3)
+            from src.clinic import access_log
+            for r in store.record_views(limit=want):
+                rows.append({"at": r["at"], "kind": "Record access", "what": access_log.what(r),
+                             "who": access_log.name_of(store, r["account_id"]),
+                             "subject": r["patient_id"] or "the caseload"})
     rows.sort(key=lambda r: r["at"], reverse=True)
     shown = rows[page * PAGE:(page + 1) * PAGE]
     for r in shown:

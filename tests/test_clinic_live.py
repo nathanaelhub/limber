@@ -121,6 +121,10 @@ def test_the_socket(world):
             while message["type"] != "ended":
                 message = ws.receive_json()
             assert message["summary"]["total_reps"] == 4
+        # Spec 024, Story 3: the session that ran is in the access record, the refused one is not.
+        with SessionStore(db, clock=clock).open() as s:
+            live = [(r["patient_id"], r["area"], r["how"]) for r in s.record_views() if r["how"] == "live"]
+        assert live == [("P-001", "Live session", "live")]
         with pytest.raises(WebSocketDisconnect):                      # another site's page
             with c.websocket_connect("/therapist/ws/live", headers={"Origin": "https://elsewhere.example"}) as ws:
                 ws.receive_json()

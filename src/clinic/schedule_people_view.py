@@ -133,7 +133,8 @@ def history(data: dict) -> str:
     opts = "".join(f'<option value="{k}"{" selected" if k == data["kind"] else ""}>{_e(label)}</option>'
                    for k, label in people_rules.KINDS)
     head = ('<div class="page-head"><div class="stack tight"><h1>History</h1><p class="dim">Account changes and staff '
-            'sign-ins, newest first. Patients appear by code only; their own sign-ins are on their page.</p></div>'
+            'sign-ins, newest first. Choose Record access to see which staff member opened which patient\'s record. '
+            'Patients appear by code only; their own sign-ins are on their page.</p></div>'
             '<a class="btn quiet small sp" href="/therapist/people">Back to People</a></div>')
     filt = ('<form class="rowflex top-row" method="get" action="/therapist/people/history"><label class="field w-wide">'
             f'<span>Show</span><select class="input" name="kind" data-submit-on-change>{opts}</select></label>'

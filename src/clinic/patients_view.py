@@ -342,7 +342,7 @@ def exercises(pid: str, programs, exercise_names: List[tuple], history: List[dic
 
 
 def details(patient: Patient, discharge, diary_on: bool, medications: List[str], access_line: str,
-            access_active: bool, history: List[tuple]) -> str:
+            access_active: bool, history: List[tuple], opened: List[tuple] = ()) -> str:
     pid = patient.id
     base = f"/api/patients/{pid}"
     logs = form(f"{base}/logging", check("Let this patient log exercise done without the camera", "diary", diary_on)
@@ -390,8 +390,18 @@ def details(patient: Patient, discharge, diary_on: bool, medications: List[str],
     delete = form(f"{base}/delete", field(f"Type {pid} to confirm", "confirm", "", extra=' autocomplete="off"'),
                   f"Delete {pid} and every record", cls="stack danger-zone",
                   confirm=f"Permanently delete {pid} and its {patient.session_count} sessions? This cannot be undone.")
+    # Spec 024, Story 3: which staff member opened or changed this record, newest first. Read-only.
+    if opened:
+        seen = ('<p class="small dim">Every time a staff member opens or changes this record, newest first. '
+                'It cannot be edited.</p><div class="scroll" tabindex="0" role="region" aria-label="Table, scrolls '
+                'sideways when wide"><table class="table"><thead><tr><th scope="col">When</th><th scope="col">Who</th>'
+                '<th scope="col">What</th></tr></thead><tbody>' + "".join(
+                    f'<tr><td class="num">{_e(w)}</td><td>{_e(who)}</td><td>{_e(did)}</td></tr>' for w, who, did in opened)
+                + "</tbody></table></div>")
+    else:
+        seen = '<p class="dim">Nobody has opened this record since the access record began.</p>'
     return (section(f"What {pid} can log", logs) + section("Home access", access) + section("Caseload status", status)
-            + section("Label and notes", label)
+            + section("Label and notes", label) + section("Who has opened this record", seen)
             + section(f"Delete {pid}", f'<p class="small dim">Removes the patient, their {patient.session_count} '
                       'sessions, messages, files and logs. It cannot be undone.</p>' + delete))
 
