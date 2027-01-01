@@ -627,4 +627,5 @@ def test_one_export_stamps_both_files_alike_even_when_the_clock_ticks(tmp_db, tm
     names = sorted(p.name for p in out_dir.iterdir())
     assert len(names) == 2 and names[0].endswith(".csv") and names[1].endswith(".txt")
     assert names[0].rsplit(".", 1)[0] == names[1].rsplit(".", 1)[0]          # one export, one stamp
-    assert all(str(out_dir / n) in capsys.readouterr().out for n in names)
+    printed = capsys.readouterr().out
+    assert all(str(out_dir / n) in printed for n in names)

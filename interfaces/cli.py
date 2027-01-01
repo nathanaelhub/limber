@@ -679,6 +679,7 @@ def cmd_review(args):
                     print_error("Usage: review goal {set,clear}")
                     return 1
             elif sub == "export":
+                from datetime import datetime
                 from src.ptlog.exports import write_review_export
                 fmts = ["review_report", "review_csv"] if args.format == "all" else [{"report": "review_report", "csv": "review_csv"}[args.format]]
                 taken = datetime.now()          # once: the files of one export share a stamp and a moment (#136)
