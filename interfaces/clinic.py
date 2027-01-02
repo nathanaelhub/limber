@@ -346,12 +346,18 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     def settings_page(ctx: Ctx) -> Response:
         return html(shell.settings(ctx.account, ptaccounts.get_prefs(ctx.store, ctx.account.id), ctx.classes))
 
+    def _this_sign_in(ctx: Ctx) -> str:
+        """What a two-step set-up is tied to: this sign-in's token, as the record keeps it (its hash)."""
+        return access.token_hash(ctx.request.cookies.get(signin.COOKIE) or "")
+
     def two_step_page(ctx: Ctx) -> Response:
         account, required = ctx.account, admin.two_step_required(ctx.store)
         if account.two_step:
             return html(shell.two_step(account, ctx.classes, required,
                                        codes_left=ctx.store.recovery_codes_left(account.id)))
-        setup = admin.two_step_begin(ctx.store, key, account)
+        if not admin.two_step_available(ctx.store):
+            return html(shell.two_step_unavailable(account, ctx.classes, admin.DEMO_MESSAGE))
+        setup = admin.two_step_begin(ctx.store, key, account, _this_sign_in(ctx), clock)
         return html(shell.two_step(account, ctx.classes, required, qr=twostep.qr_data_url(setup["uri"]),
                                    key_text=twostep.spaced(setup["secret"])))
 
@@ -361,7 +367,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                               "not shown again."})
 
     def two_step_confirm(ctx: Ctx) -> Response:
-        codes = admin.two_step_confirm(ctx.store, key, ctx.account, _body(ctx).get("code"), clock)
+        codes = admin.two_step_confirm(ctx.store, key, ctx.account, _body(ctx).get("code"), _this_sign_in(ctx), clock)
         return _codes_shown(codes, "Two-step sign-in is on.")
 
     def two_step_off(ctx: Ctx) -> Response:
@@ -894,7 +900,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         content = schedule_people_view.people(
             me, clinic_people.staff(store, me), clinic_people.patient_accounts(store, me),
             clinic_people.invites(store, me), clinic_people.therapists(store), clinic_people.patient_ids(store, me),
-            clock(), archived=clinic_people.archived(store, me), two_step_required=admin.two_step_required(store))
+            clock(), archived=clinic_people.archived(store, me), two_step_required=admin.two_step_required(store),
+            two_step_available=admin.two_step_available(store))
         return html(schedule_people_view.page(me, ctx.classes, "people", "People", content))
 
     def people_history(ctx: Ctx) -> Response:

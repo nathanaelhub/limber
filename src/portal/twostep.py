@@ -109,6 +109,29 @@ def unseal(server_key: bytes, sealed: str) -> str:
                            "An admin can reset two-step sign-in for the account.")
 
 
+PENDING_SECONDS = 15 * 60         # how long a key that is being set up stays good
+
+
+def seal_pending(server_key: bytes, secret: str, session: str, now: datetime) -> str:
+    """A key that is still being set up, sealed together with the sign-in that began it. Fernet stamps the time."""
+    return _fernet(server_key).encrypt_at_time(f"{secret}\n{session}".encode(), int(now.timestamp())).decode()
+
+
+def unseal_pending(server_key: bytes, sealed: Optional[str], session: str, now: datetime) -> Optional[str]:
+    """The key being set up, if this same sign-in began it less than fifteen minutes ago. Otherwise None: a key
+    shown to another sign-in, or left on a screen, must never become the one that is confirmed."""
+    from cryptography.fernet import InvalidToken
+    if not sealed or not session:
+        return None
+    try:
+        plain = _fernet(server_key).decrypt_at_time(sealed.encode(), ttl=PENDING_SECONDS,
+                                                   current_time=int(now.timestamp())).decode()
+    except (InvalidToken, ValueError, AttributeError):
+        return None
+    secret, _, bound = plain.partition("\n")
+    return secret if bound and hmac.compare_digest(bound.encode(), session.encode()) else None
+
+
 # ----------------------------------------------------------------------------- recovery codes
 
 def new_recovery_codes(count: int = RECOVERY_CODES) -> List[str]:

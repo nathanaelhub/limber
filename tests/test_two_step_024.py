@@ -137,43 +137,46 @@ def world(tmp_db):
         yield s, clock, access.LoginLimiter(clock=clock), boss, theo, kim
 
 
+SESSION = "sign-in-1"                         # stands for the sign-in a set-up is begun and confirmed in
+
+
 def _now_code(s, account_id, clock, offset=0):
-    secret = twostep.unseal(KEY, s.two_step_get(account_id)["secret"])
+    secret = twostep.unseal(KEY, s.two_step_get(account_id)["secret"]).partition("\n")[0]
     return twostep.code_at(secret, twostep.step_of(clock()) + offset)
 
 
 def _turn_on(s, clock, account):
-    admin.two_step_begin(s, KEY, account)
-    codes = admin.two_step_confirm(s, KEY, account, _now_code(s, account.id, clock), clock)
+    admin.two_step_begin(s, KEY, account, SESSION, clock)
+    codes = admin.two_step_confirm(s, KEY, account, _now_code(s, account.id, clock), SESSION, clock)
     clock.set(clock() + timedelta(seconds=31))                                   # the confirming code is spent
     return s.account_get(account.id), codes
 
 
 def test_setting_up_shows_one_key_until_it_is_confirmed(world):
     s, clock, limiter, boss, theo, kim = world
-    first = admin.two_step_begin(s, KEY, theo)
-    assert admin.two_step_begin(s, KEY, theo) == first                           # a reload shows the same QR code
+    first = admin.two_step_begin(s, KEY, theo, SESSION, clock)
+    assert admin.two_step_begin(s, KEY, theo, SESSION, clock) == first                           # a reload shows the same QR code
     assert first["uri"].startswith("otpauth://totp/Limber%3Atheo?secret=" + first["secret"])
     assert s.account_get(theo.id).two_step is False                              # nothing is on yet
     stored = s.two_step_get(theo.id)["secret"]
     assert first["secret"] not in stored                                         # encrypted in the record
     with pytest.raises(twostep.TwoStepError, match="did not match"):
-        admin.two_step_confirm(s, KEY, theo, "000000", clock)
+        admin.two_step_confirm(s, KEY, theo, "000000", SESSION, clock)
     assert s.account_get(theo.id).two_step is False
 
 
 def test_a_first_code_turns_it_on_and_gives_ten_recovery_codes_once(world):
     s, clock, limiter, boss, theo, kim = world
-    admin.two_step_begin(s, KEY, theo)
-    codes = admin.two_step_confirm(s, KEY, theo, _now_code(s, theo.id, clock), clock)
+    admin.two_step_begin(s, KEY, theo, SESSION, clock)
+    codes = admin.two_step_confirm(s, KEY, theo, _now_code(s, theo.id, clock), SESSION, clock)
     assert s.account_get(theo.id).two_step is True and len(codes) == 10 and s.recovery_codes_left(theo.id) == 10
     stored = [r[0] for r in s.conn.execute("SELECT code_hash FROM recovery_codes")]
     assert not set(codes) & set(stored)
     assert s.account_audit_list(1)[0]["event"] == "two_step_on"
     with pytest.raises(twostep.TwoStepError, match="already on"):
-        admin.two_step_begin(s, KEY, s.account_get(theo.id))
+        admin.two_step_begin(s, KEY, s.account_get(theo.id), SESSION, clock)
     with pytest.raises(twostep.TwoStepError):
-        admin.two_step_begin(s, KEY, kim)                                        # staff only
+        admin.two_step_begin(s, KEY, kim, SESSION, clock)                                        # staff only
 
 
 def test_the_password_alone_opens_nothing(world):
@@ -321,8 +324,8 @@ def test_patients_sign_in_as_before(world):
 
 def test_nothing_secret_reaches_the_history(world):
     s, clock, limiter, boss, theo, kim = world
-    secret = admin.two_step_begin(s, KEY, theo)["secret"]
-    codes = admin.two_step_confirm(s, KEY, theo, twostep.code_at(secret, twostep.step_of(clock())), clock)
+    secret = admin.two_step_begin(s, KEY, theo, SESSION, clock)["secret"]
+    codes = admin.two_step_confirm(s, KEY, theo, twostep.code_at(secret, twostep.step_of(clock())), SESSION, clock)
     dump = repr(s.account_audit_list()) + repr(s.admin_audit_list())
     assert secret not in dump and not any(c in dump for c in codes)
 
@@ -335,7 +338,7 @@ from tests.clinic_helpers import H, KEY as APP_KEY, client, seed, sign_in  # noq
 def _app_code(db, clock, username, offset=0):
     with SessionStore(db, clock=clock).open() as s:
         account = s.account_by_username(username)
-        secret = twostep.unseal(APP_KEY, s.two_step_get(account.id)["secret"])
+        secret = twostep.unseal(APP_KEY, s.two_step_get(account.id)["secret"]).partition("\n")[0]
     return twostep.code_at(secret, twostep.step_of(clock()) + offset)
 
 
@@ -722,3 +725,103 @@ def test_at_the_code_page_twenty_wrong_codes_switch_six_digit_codes_off(tmp_db, 
         history = c.get("/therapist/people/history?kind=signins").text
         assert "Six-digit codes switched off after 20 wrong in a row" in history
         assert "New recovery codes made" not in history
+
+
+# ---- found by the security review of the branch ------------------------------------------------------------------
+
+def test_the_set_up_key_belongs_to_the_sign_in_that_began_it(world):
+    """Someone who signed in with a stolen password before the owner enrolled could copy the key off the set-up
+    page, and later make the owner's codes. A key now lives in one sign-in."""
+    s, clock, limiter, boss, theo, kim = world
+    copied = admin.two_step_begin(s, KEY, theo, "sign-in-A", clock)["secret"]
+    mine = admin.two_step_begin(s, KEY, theo, "sign-in-B", clock)["secret"]
+    assert mine != copied                                                        # another sign-in gets its own key
+    assert admin.two_step_begin(s, KEY, theo, "sign-in-B", clock)["secret"] == mine          # a reload keeps it
+    code = twostep.code_at(mine, twostep.step_of(clock()))
+    with pytest.raises(twostep.TwoStepError, match="another sign-in"):
+        admin.two_step_confirm(s, KEY, theo, code, "sign-in-A", clock)
+    assert len(admin.two_step_confirm(s, KEY, theo, code, "sign-in-B", clock)) == 10
+    clock.set(clock() + timedelta(seconds=31))
+    with pytest.raises(access.AccessDenied):                                     # the copied key makes no valid code
+        admin.complete_second_step(s, KEY, _pending(s, clock, limiter),
+                                   twostep.code_at(copied, twostep.step_of(clock())), "c", limiter, clock)
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter),
+                                      twostep.code_at(mine, twostep.step_of(clock())), "c", limiter, clock)
+
+
+def test_a_set_up_left_for_more_than_fifteen_minutes_starts_again(world):
+    s, clock, limiter, boss, theo, kim = world
+    first = admin.two_step_begin(s, KEY, theo, SESSION, clock)["secret"]
+    clock.set(clock() + timedelta(minutes=14))
+    assert admin.two_step_begin(s, KEY, theo, SESSION, clock)["secret"] == first
+    clock.set(clock() + timedelta(minutes=2))
+    with pytest.raises(twostep.TwoStepError, match="run out"):
+        admin.two_step_confirm(s, KEY, theo, twostep.code_at(first, twostep.step_of(clock())), SESSION, clock)
+    assert s.account_get(theo.id).two_step is False
+    assert admin.two_step_begin(s, KEY, theo, SESSION, clock)["secret"] != first
+
+
+def _key_on_page(c):
+    return re.search(r'<code class="code">([A-Z2-7 ]+)</code>', c.get("/therapist/settings/two-step").text).group(1).replace(" ", "")
+
+
+def test_someone_who_saw_the_set_up_page_first_cannot_sign_in_later(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    password = {"username": "therapist", "password": "correct horse battery"}
+    with client(tmp_db, fake_clock) as thief, client(tmp_db, fake_clock) as owner:
+        sign_in(thief)
+        copied = _key_on_page(thief)
+        sign_in(owner)
+        shown = _key_on_page(owner)
+        assert shown != copied
+        now = lambda key: twostep.code_at(key, twostep.step_of(fake_clock()))
+        assert owner.post("/therapist/api/me/two-step/confirm", json={"code": now(shown)}, headers=H).status_code == 200
+        # turning it on ends every other sign-in of the account, and keeps this one
+        assert thief.get("/therapist/dashboard", follow_redirects=False).status_code == 303
+        assert owner.get("/therapist/dashboard").status_code == 200
+        fake_clock.advance(31)
+        assert thief.post("/therapist/api/login", json=password, headers=H).json()["second_step"] is True
+        assert thief.post("/therapist/api/login/code", json={"code": now(copied)}, headers=H).status_code == 401
+        assert thief.get("/therapist/dashboard", follow_redirects=False).status_code == 303
+
+
+def test_an_attempt_is_counted_before_the_code_is_looked_at(world, monkeypatch):
+    """Requests sent together each see the ones before them, so a burst cannot try more codes than the cap."""
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    counted, real = [], admin._code_ok
+
+    def looking(store, key, account_id, code, clock_):
+        counted.append(store.second_step_failures(account_id))
+        return real(store, key, account_id, code, clock_)
+    monkeypatch.setattr(admin, "_code_ok", looking)
+    with pytest.raises(access.AccessDenied):
+        admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _wrong_code(s, theo.id, clock), "c", limiter, clock)
+    clock.set(clock() + timedelta(minutes=16))
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert counted == [1, 2]                                                     # each was counted first
+    events = [e["event"] for e in s.admin_audit_list()]
+    assert events.count("second_step_failed") == 1 and s.second_step_failures(theo.id) == 0   # the right one left no mark
+
+
+def test_the_shared_demo_has_no_two_step(tmp_db, fake_clock, monkeypatch):
+    """Its staff passwords are published, so any visitor could turn it on for a shared account and shut the rest out."""
+    from src.ptlog import backend
+    seed(tmp_db, fake_clock)
+    with SessionStore(tmp_db, clock=fake_clock).open() as s:
+        backend.mark_simulated(s)
+    monkeypatch.setattr(backend, "hosted", lambda: True)
+    monkeypatch.setenv("LIMBER_DEMO", "1")                                       # a hosted record opens only in demo mode
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        page = c.get("/therapist/settings/two-step")
+        assert page.status_code == 200 and "switched off in this demo" in page.text and "data:image" not in page.text
+        assert c.post("/therapist/api/me/two-step/confirm", json={"code": "123456"}, headers=H).status_code == 400
+        required = c.post("/therapist/api/people/two-step-required", json={"required": True}, headers=H)
+        assert required.status_code == 400 and "demo" in required.json()["error"]
+        assert "Require two-step sign-in" not in c.get("/therapist/people").text
+        assert c.get("/therapist/dashboard").status_code == 200                 # and nobody is sent to set it up
+    monkeypatch.setattr(backend, "hosted", lambda: False)                        # the same data on a clinic's own computer
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        assert "data:image" in c.get("/therapist/settings/two-step").text

@@ -149,7 +149,7 @@ def two_step(account: Account, classes: str, required: bool, qr: str = "", key_t
                 '<li><div class="stack tight"><p><span class="strong">3. Enter the six digits the app shows.</span> '
                 'That proves the app is set up, and turns two-step sign-in on.</p>'
                 + form("/api/me/two-step/confirm", code_field, "Turn on two-step sign-in", result=True)
-                + '</div></li></ol><p class="hint">After this, signing in asks for your password and then a code from the '
+                + '</div></li></ol><p class="hint">This code is good for 15 minutes, in this sign-in only. After this, signing in asks for your password and then a code from the '
                 'app. You will get ten recovery codes to keep for the day your phone is not with you.</p>')
     else:
         off = ('<p class="small dim">This clinic requires two-step sign-in, so it cannot be turned off.</p>' if required
@@ -170,6 +170,13 @@ def two_step(account: Account, classes: str, required: bool, qr: str = "", key_t
                + f'<p><a class="btn quiet small" href="{PREFIX}/settings">Back to My settings</a></p>')
     main = f'<main class="page narrow" id="main">{content}</main>'
     return document("Two-step sign-in", top_bar(account, "settings") + main, classes, scripts=("clinic.js", "forms.js"))
+
+
+def two_step_unavailable(account: Account, classes: str, why: str) -> str:
+    content = ('<div class="stack tight"><h1>Two-step sign-in</h1></div>'
+               f'<div class="notice plain"><div class="stack tight"><p>{escape(why)}</p></div></div>'
+               f'<p><a class="btn quiet small" href="{PREFIX}/settings">Back to My settings</a></p>')
+    return page(account, "Two-step sign-in", content, classes, active="settings", width="narrow")
 
 
 def sign_in_code(note: str = "") -> str:

@@ -66,7 +66,7 @@ def schedule(groups: dict, zone: str) -> str:
 
 def people(me: Account, staff: List[dict], patients: List[dict], invites: List[dict], therapists: List[Account],
            patient_ids: List[tuple], now: datetime, archived: List[dict] = (),
-           two_step_required: bool = False) -> str:
+           two_step_required: bool = False, two_step_available: bool = True) -> str:
     waiting = len(invites)
     head = ('<div class="page-head"><div class="stack tight"><h1>People</h1>'
             f'<p class="dim">{len(staff)} staff account{"s" if len(staff) != 1 else ""} · {waiting} invite'
@@ -109,7 +109,7 @@ def people(me: Account, staff: List[dict], patients: List[dict], invites: List[d
                   '<th scope="col" class="r">Patients</th>'
                   '<th scope="col"><span class="vh">Actions</span></th></tr></thead><tbody>' + "".join(rows)
                   + '</tbody></table></div><p class="hint">A disabled account can\'t sign in. Its records stay. '
-                  'Its patients need a therapist: move them below.</p>' + rule)
+                  'Its patients need a therapist: move them below.</p>' + (rule if two_step_available else ""))
     tlist = [(t.id, t.display_name or t.username) for t in therapists]
     invite = form("/api/people/invite",
                   '<div class="rowflex">' + select("Role", "role", [("therapist", "Therapist"), ("patient", "Patient"),

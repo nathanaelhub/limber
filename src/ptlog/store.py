@@ -2327,9 +2327,10 @@ class SessionStore:
                           "WHERE id = ?", (sealed_secret, account_id))
         self.conn.commit()
 
-    def two_step_confirm(self, account_id: int, step: int) -> None:
-        self.conn.execute("UPDATE accounts SET totp_confirmed_at = ?, totp_last_step = ? WHERE id = ?",
-                          (self._now(), int(step), account_id))
+    def two_step_confirm(self, account_id: int, step: int, sealed_secret: str) -> None:
+        """Two-step is on from here. `sealed_secret` is the key on its own, no longer tied to the set-up's sign-in."""
+        self.conn.execute("UPDATE accounts SET totp_secret = ?, totp_confirmed_at = ?, totp_last_step = ? WHERE id = ?",
+                          (sealed_secret, self._now(), int(step), account_id))
         self.conn.commit()
 
     def two_step_used(self, account_id: int, step: int) -> bool:
@@ -2339,6 +2340,20 @@ class SessionStore:
                                 "(totp_last_step IS NULL OR totp_last_step < ?)", (int(step), account_id, int(step)))
         self.conn.commit()
         return cur.rowcount > 0
+
+    def second_step_attempt(self, client: Optional[str], account_id: int) -> tuple:
+        """Count a code attempt as wrong before it is looked at: (its history row, wrong codes in a row with it).
+        Requests sent together each see the ones written before them, so a burst cannot outrun the cap."""
+        cur = self.conn.execute("INSERT INTO admin_audit (at, event, client, account_id) "
+                                "VALUES (?, 'second_step_failed', ?, ?)", (self._now(), client, account_id))
+        self.conn.commit()
+        return cur.lastrowid, self.second_step_failures(account_id)
+
+    def second_step_attempt_ok(self, row_id: int) -> None:
+        """The attempt was right after all: its provisional "wrong code" row goes. Nothing else is ever removed
+        from the sign-in history."""
+        self.conn.execute("DELETE FROM admin_audit WHERE id = ? AND event = 'second_step_failed'", (row_id,))
+        self.conn.commit()
 
     def second_step_failures(self, account_id: int) -> int:
         """Wrong codes in a row for this account: since its last sign-in with a code, and since two-step was last
@@ -2370,6 +2385,12 @@ class SessionStore:
     def recovery_codes_left(self, account_id: int) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM recovery_codes WHERE account_id = ? AND used_at IS NULL",
                                  (account_id,)).fetchone()[0]
+
+    def end_other_sign_ins(self, account_id: int, keep_token_hash: str) -> None:
+        """Every staff sign-in of this account but one ends now (two-step was just turned on in that one)."""
+        self.conn.execute("DELETE FROM admin_signins WHERE account_id = ? AND token_hash != ?",
+                          (account_id, keep_token_hash))
+        self.conn.commit()
 
     def end_sign_ins(self, account_id: int) -> None:
         """Every staff sign-in of this account ends now (a two-step reset)."""

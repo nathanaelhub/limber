@@ -190,16 +190,21 @@ opens nothing; a correct code does; the same code a second time does not; a reco
   accepted, and a step never accepted twice for one account, even by two requests at once. Wrong codes wait as
   wrong passwords do, and twenty in a row switch six-digit codes off for the account until a recovery code signs
   in or two-step is reset: the waits alone would leave someone who holds the password about eight guesses every
-  fifteen minutes for as long as they liked. Digits typed on any keyboard are read as 0 to 9.
+  fifteen minutes for as long as they liked. An attempt is counted before it is looked at, so requests sent
+  together cannot try more than the cap. Digits typed on any keyboard are read as 0 to 9.
 - **FR-016**: The key is stored encrypted (Fernet, with a key derived from the server key, which is kept outside
-  the database). Recovery codes are stored as hashes and each works once.
+  the database). Recovery codes are stored as hashes and each works once. A key that is still being set up is
+  kept with the sign-in that began it and is good for fifteen minutes: a key shown in another sign-in, or left
+  on a screen, can never be the one that is confirmed. Turning two-step on ends the account's other sign-ins.
 - **FR-017**: After the password, an account with two-step on holds only a five-minute "second step" sign-in that
   opens nothing but the code page. The Therapist door's pass leads there too.
 - **FR-018**: "Require two-step sign-in for staff" is a clinic setting an admin changes, off by default and off in
   the demo. A staff member may turn two-step on for themselves whatever the setting says. While it is required,
   a staff member who has not set it up reaches the set-up page and nothing else of the clinic's: no other page,
   no count of patients waiting, no live session. It protects an account from the moment that account sets it
-  up, so an admin should check in People that everyone has.
+  up, so an admin should check in People that everyone has. Two-step is switched off on the shared public
+  demo (a hosted record of simulated data): its staff passwords are published, so any visitor could turn it on
+  for an account and shut everyone else out.
 - **FR-019**: Turning two-step on or off, new recovery codes, a reset by an admin or from the command line, a
   failed code, and six-digit codes being switched off are recorded. An admin cannot reset their own two-step
   from People: turning it off for oneself takes a code. Two-step is for staff accounts only.

@@ -215,15 +215,28 @@ def two_step_required(store: SessionStore) -> bool:
     return store.clinic_setting(REQUIRED_SETTING, "0") == "1"
 
 
+DEMO_MESSAGE = ("Two-step sign-in is switched off in this demo. Its sign-ins are shared, so anyone could turn it "
+                "on for an account and shut everyone else out.")
+
+
+def two_step_available(store: SessionStore) -> bool:
+    """False on the shared public demo (a hosted record of simulated data): its staff passwords are published."""
+    from src.ptlog import backend
+    return not (backend.hosted() and store.clinic_setting(backend.MARKER) == "1")
+
+
 def must_set_up_two_step(store: SessionStore, account: Optional[Account]) -> bool:
     """The clinic requires two-step sign-in and this staff member has not set it up (spec 024, FR-018). Every way
     into the clinic app asks this: the page wrapper, and the live-session socket beside it."""
-    return account is not None and not account.two_step and two_step_required(store)
+    return (account is not None and not account.two_step and two_step_required(store)
+            and two_step_available(store))
 
 
 def set_two_step_required(store: SessionStore, actor: Account, on: bool) -> None:
     if actor is None or not actor.is_admin or actor.status != "active":
         raise accounts.NotAllowed()
+    if on and not two_step_available(store):
+        raise twostep.TwoStepError(DEMO_MESSAGE)
     if on != two_step_required(store):
         store.set_clinic_setting(REQUIRED_SETTING, "1" if on else "0")
         store.account_audit_add("two_step_required" if on else "two_step_optional", actor.id, None)
@@ -235,23 +248,21 @@ def second_step_account(store: SessionStore, token: Optional[str],
     return _valid(store, token, "second_step", clock)
 
 
-def two_step_begin(store: SessionStore, key: bytes, account: Account) -> dict:
-    """The key to scan or type, made once and kept (encrypted) until it is confirmed, so reloading the page shows
-    the same QR code. Nothing is on until a code from it has been entered."""
+def two_step_begin(store: SessionStore, key: bytes, account: Account, session: str,
+                   clock: Callable[[], datetime] = datetime.now) -> dict:
+    """The key to scan or type. It is made for this sign-in (`session` is the sign-in token's hash) and is good
+    for fifteen minutes, so a reload shows the same QR code, and a key that another sign-in saw, or that sat on a
+    screen, can never be the one confirmed. Nothing is on until a code from it has been entered."""
     if account.role not in STAFF:
         raise twostep.TwoStepError("Two-step sign-in is for staff accounts.")
     if account.two_step:
         raise twostep.TwoStepError("Two-step sign-in is already on.")
-    state = store.two_step_get(account.id)
-    secret = None
-    if state["secret"]:
-        try:
-            secret = twostep.unseal(key, state["secret"])
-        except twostep.TwoStepError:
-            secret = None
+    if not two_step_available(store):
+        raise twostep.TwoStepError(DEMO_MESSAGE)
+    secret = twostep.unseal_pending(key, store.two_step_get(account.id)["secret"], session, clock())
     if secret is None:
         secret = twostep.new_secret()
-        store.two_step_set_pending(account.id, twostep.seal(key, secret))
+        store.two_step_set_pending(account.id, twostep.seal_pending(key, secret, session, clock()))
     return {"secret": secret, "uri": twostep.setup_uri(secret, account.username)}
 
 
@@ -261,17 +272,25 @@ def _fresh_recovery_codes(store: SessionStore, key: bytes, account_id: int) -> L
     return codes
 
 
-def two_step_confirm(store: SessionStore, key: bytes, account: Account, code,
+def two_step_confirm(store: SessionStore, key: bytes, account: Account, code, session: str,
                      clock: Callable[[], datetime] = datetime.now) -> List[str]:
-    """Turn two-step on with a first code from the app. Returns the ten recovery codes, shown this once."""
+    """Turn two-step on with a first code from the app, in the sign-in that began the set-up. Every other sign-in
+    of the account ends. Returns the ten recovery codes, shown this once."""
     state = store.two_step_get(account.id)
     if account.two_step or not state["secret"]:
         raise twostep.TwoStepError("Start the set-up again from My settings.")
-    step = twostep.matching_step(twostep.unseal(key, state["secret"]), code, clock())
+    if not two_step_available(store):
+        raise twostep.TwoStepError(DEMO_MESSAGE)
+    secret = twostep.unseal_pending(key, state["secret"], session, clock())
+    if secret is None:
+        raise twostep.TwoStepError("That set-up has run out, or was begun in another sign-in. Reload this page "
+                                   "and scan the new code.")
+    step = twostep.matching_step(secret, code, clock())
     if step is None:
         raise twostep.TwoStepError("That code did not match. Check the time on your phone is right, then enter "
                                    "the next code the app shows.")
-    store.two_step_confirm(account.id, step)
+    store.two_step_confirm(account.id, step, twostep.seal(key, secret))
+    store.end_other_sign_ins(account.id, session)
     store.account_audit_add("two_step_on", account.id, f"{account.role}:{account.id}")
     return _fresh_recovery_codes(store, key, account.id)
 
@@ -299,17 +318,25 @@ def _checked_code(store: SessionStore, key: bytes, account: Account, code, clien
     if wait:
         store.admin_audit_add("locked_out", client, account.id)
         raise LockedOut(wait)
-    if not twostep.looks_like_recovery(code) and store.second_step_failures(account.id) >= MAX_WRONG_CODES:
+    six_digits = not twostep.looks_like_recovery(code)
+    if six_digits and store.second_step_failures(account.id) >= MAX_WRONG_CODES:
         limiter.failure(limit_key, store)                   # not looked at, not recorded again: it is closed
         raise AccessDenied(CLOSED_CODE_MESSAGE)
-    if not _code_ok(store, key, account.id, code, clock):
+    # Counted as wrong before it is looked at, and uncounted if it turns out right. Requests sent together each
+    # see the ones before them, so a burst cannot try more codes than the cap allows.
+    row, failures = store.second_step_attempt(client, account.id)
+    if six_digits and failures > MAX_WRONG_CODES:
         limiter.failure(limit_key, store)
-        store.admin_audit_add("second_step_failed", client, account.id)
-        if store.second_step_failures(account.id) == MAX_WRONG_CODES:
-            store.admin_audit_add("second_step_closed", client, account.id)
-            raise AccessDenied(CLOSED_CODE_MESSAGE)
-        raise AccessDenied(DENIED_CODE_MESSAGE)
-    limiter.success(limit_key, store)
+        raise AccessDenied(CLOSED_CODE_MESSAGE)
+    if _code_ok(store, key, account.id, code, clock):
+        store.second_step_attempt_ok(row)
+        limiter.success(limit_key, store)
+        return
+    limiter.failure(limit_key, store)
+    if failures == MAX_WRONG_CODES:
+        store.admin_audit_add("second_step_closed", client, account.id)
+        raise AccessDenied(CLOSED_CODE_MESSAGE)
+    raise AccessDenied(DENIED_CODE_MESSAGE)
 
 
 def complete_second_step(store: SessionStore, key: bytes, token: Optional[str], code, client: str,
