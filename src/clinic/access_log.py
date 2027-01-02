@@ -91,7 +91,9 @@ ROUTES: Dict[str, Optional[Opens]] = {
 
     # ---- one patient: the record
     "POST /api/patients": P("Registration", who="body"),
-    f"POST {_PAT}/details": P("Details"), f"POST {_PAT}/delete": P("Delete"),
+    f"POST {_PAT}/details": P("Details"), f"POST {_PAT}/archive": P("Archive"),
+    "POST /api/people/patients/{patient_id}/restore": P("Restore"),        # an admin, on an archived patient
+    "POST /api/people/patients/{patient_id}/erase": P("Erase"),
     f"POST {_PAT}/discharge": P("Discharge"), f"POST {_PAT}/reactivate": P("Discharge"),
     f"POST {_PAT}/access/issue": P("Access code"), f"POST {_PAT}/access/revoke": P("Access code"),
     f"POST {_PAT}/logging": P("Logging settings"), f"POST {_PAT}/notes": P("Notes"),
@@ -170,12 +172,18 @@ def record(store: SessionStore, account_id: int, opens: Opens, method: str, path
 
 # ----------------------------------------------------------------------------- reading
 
-_VERBS = {"view": "Opened", "change": "Changed", "export": "Exported", "live": "Ran a live session:"}
+_VERBS = {"view": "Opened", "change": "Changed", "export": "Exported", "live": "Ran a"}
+# Actions that read badly as "Changed <area>".
+_SAID = {("change", "Archive"): "Archived the patient", ("change", "Restore"): "Restored the patient",
+         ("change", "Erase"): "Erased the patient's records", ("change", "Registration"): "Registered the patient",
+         ("change", "Discharge"): "Discharged or reactivated the patient",
+         ("change", "Video analysis"): "Ran a video analysis", ("live", "Live session"): "Ran a live session"}
 
 
 def what(row: dict) -> str:
-    """"Opened Overview", "Changed Exercises", "Exported Session log"."""
-    return f"{_VERBS.get(row['how'], row['how'])} {row['area']}"
+    """"Opened Overview", "Changed Exercises", "Exported Session log", "Archived the patient"."""
+    said = _SAID.get((row["how"], row["area"]))
+    return said or f"{_VERBS.get(row['how'], row['how'])} {row['area']}"
 
 
 def name_of(store: SessionStore, account_id) -> str:

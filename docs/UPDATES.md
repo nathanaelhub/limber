@@ -2,6 +2,26 @@
 
 ---
 
+## Update 32 — 2026-12-31 — Delete Is Now Archive, and Erase Keeps the Trail
+
+Feature spec: `specs/024-clinic-security/` (Story 4, FR-010 to FR-014). Uses the v20 upgrade from Update 30.
+
+- **A therapist's "Delete" is now "Archive"** (the patient's Details tab, with the code typed to confirm). The
+  patient disappears from every list, page, count, export and AI request, their access code stops, and they are
+  signed out of the app. **Nothing is removed.**
+- **An admin restores** in People → Archived patients. The patient goes back to the same therapist with every
+  record. They need a new access code.
+- **An admin erases**, also there, with the code typed to confirm. That removes the sessions, entries, messages,
+  files, plans, programs, exports and the patient's own account for good. It keeps the record of who opened the
+  record, the patient's access history, the AI call log (sizes, never content) and the account history.
+- **A patient code is never used again** after an erase.
+- **Only an archived patient can be erased**, and nothing is ever erased automatically.
+- **Each of the three is recorded** with who did it, in People → History.
+- **On the command line**: `patients delete` now archives. `patients archived`, `patients restore P-017` and
+  `patients erase P-017` are new.
+
+---
+
 ## Update 31 — 2026-12-31 — Who Opened Which Record
 
 Feature spec: `specs/024-clinic-security/` (Story 3, FR-007 to FR-009). Uses the v20 upgrade from Update 30.

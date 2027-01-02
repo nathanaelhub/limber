@@ -158,13 +158,14 @@ def test_each_person_gets_their_own_rows(tmp_db, fake_clock):
 def test_the_rows_outlive_the_patient_and_the_account(world):
     c, db, clock, made, _ = world
     c.get("/therapist/patients/P-001")
-    assert c.post("/therapist/api/patients/P-001/delete", json={"confirm": "P-001"}, headers=H).status_code == 200
+    assert c.post("/therapist/api/patients/P-001/archive", json={"confirm": "P-001"}, headers=H).status_code == 200
     with SessionStore(db, clock=clock).open() as s:
         assert s.get_patient("P-001") is None
+        s.erase_patient("P-001", made["sam"].id)                        # the clinical data is gone for good
         s.conn.execute("DELETE FROM accounts WHERE id = ?", (made["therapist"].id,))
         s.conn.commit()
         kept = [(r["patient_id"], r["area"], r["how"]) for r in reversed(s.record_views(patient_id="P-001"))]
-        assert kept == [("P-001", "Overview", "view"), ("P-001", "Delete", "change")]
+        assert kept == [("P-001", "Overview", "view"), ("P-001", "Archive", "change")]
         assert access_log.lines_for_patient(s, "P-001")[0][1] == "a removed account"
 
 

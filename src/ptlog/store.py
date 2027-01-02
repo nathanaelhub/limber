@@ -860,6 +860,9 @@ ACCOUNT_EVENTS = ("account_created", "invite_created", "invite_used", "invite_re
 SIGNIN_EVENTS = ("password_set", "password_cleared", "login_ok", "login_failed", "locked_out", "logout",
                  "idle_signout", "second_step_ok", "second_step_failed")
 
+# What an erase keeps (spec 024, FR-012): the trail of who did what, never clinical content.
+AUDIT_TABLES = ("portal_audit", "record_views", "assist_calls", "account_audit", "admin_audit")
+
 MIGRATIONS: List[tuple] = [
     (1, SCHEMA_V1_SQL),
     (2, SCHEMA_V2_SQL),
@@ -906,6 +909,9 @@ class SessionStore:
         # Feature 016: when set, the patients this store may show. Reads of anyone else behave as if the patient
         # did not exist, so a therapist cannot reach another therapist's patient by any path through the record.
         self.visible: Optional[set] = None
+        # Spec 024: archived and erased patients, hidden from every read whoever asks. Read once per store, and
+        # again after an archive, a restore or an erase.
+        self._gone: Optional[set] = None
 
     # ---------------------------------------------------------------- lifecycle
 
@@ -946,6 +952,11 @@ class SessionStore:
         return self
 
     def _vis(self, patient_id: Optional[str]) -> bool:
+        if self._gone is None:
+            self._gone = {r[0] for r in self.conn.execute(
+                "SELECT id FROM patients WHERE archived_at IS NOT NULL OR erased_at IS NOT NULL")}
+        if patient_id in self._gone:
+            return False
         return self.visible is None or patient_id in self.visible
 
     # ---------------------------------------------------------------- schema
@@ -1332,8 +1343,129 @@ class SessionStore:
         self.conn.commit()
         return self.get_patient(current.id)
 
+    # ---- archive, restore, erase (spec 024, Story 4) -----------------------------------------------------------
+
+    def archive_patient(self, patient_id: str, by: Optional[int] = None) -> None:
+        """Hide the patient from every read and end their own access. Nothing is removed: a restore brings it
+        all back. The caller's view applies, so a therapist can archive only a patient they can see."""
+        current = self.get_patient(patient_id)
+        if current is None:
+            raise PatientNotFoundError(f"Patient '{patient_id}' not found")
+        if current.is_builtin:
+            raise BuiltinPatientError("The built-in 'unassigned' patient cannot be archived")
+        if self.portal_revoke(current.id):                           # the code stops and their sign-ins end
+            self.portal_audit_add("code_revoked", current.id, None, "archived")
+        self.conn.execute("DELETE FROM portal_sessions WHERE patient_id = ?", (current.id,))
+        self.conn.execute("UPDATE patients SET archived_at = ?, archived_by = ? WHERE id = ?",
+                          (self._now(), by, current.id))
+        self.conn.commit()
+        self._gone = None
+        self.account_audit_add("patient_archived", by, current.id)
+
+    def archived_patients(self) -> List[dict]:
+        """Archived and not erased, newest first, for an admin: the code, when, by whom, and whose caseload."""
+        rows = self.conn.execute(
+            "SELECT p.id, p.archived_at, p.archived_by, c.therapist_id FROM patients p "
+            "LEFT JOIN caseloads c ON c.patient_id = p.id "
+            "WHERE p.archived_at IS NOT NULL AND p.erased_at IS NULL ORDER BY p.archived_at DESC, p.id").fetchall()
+        return [dict(r) for r in rows]
+
+    def _archived(self, patient_id: str) -> str:
+        row = self.conn.execute("SELECT id FROM patients WHERE id = ? AND archived_at IS NOT NULL "
+                                "AND erased_at IS NULL", (patient_id,)).fetchone()
+        if row is None:
+            raise PatientNotFoundError(f"No archived patient '{patient_id}'")
+        return row[0]
+
+    def restore_patient(self, patient_id: str, by: Optional[int] = None) -> None:
+        """Put an archived patient back as they were. Their access code stays revoked: issue a new one."""
+        pid = self._archived(patient_id)
+        self.conn.execute("UPDATE patients SET archived_at = NULL, archived_by = NULL WHERE id = ?", (pid,))
+        self.conn.commit()
+        self._gone = None
+        self.account_audit_add("patient_restored", by, pid)
+
+    def erase_patient(self, patient_id: str, by: Optional[int] = None) -> DeleteReport:
+        """Remove an archived patient's clinical data for good and keep the trail (FR-012).
+
+        Every row that names the patient goes, in every table except AUDIT_TABLES. The tables are found from the
+        schema (a foreign key to patients, or a column called patient_id), not from a list, so a table added
+        later is emptied too. Their files and export files go. The patient row stays as a marker with no label
+        or notes, so the code is never given to someone else and the audit rows keep what they point to."""
+        if self.conn.execute("SELECT 1 FROM patients WHERE id = ? AND archived_at IS NULL AND erased_at IS NULL",
+                             (patient_id,)).fetchone():
+            raise PTLogError(f"Archive {patient_id} first. Only an archived patient can be erased.")
+        pid = self._archived(patient_id)
+        sessions = [r[0] for r in self.conn.execute("SELECT id FROM sessions WHERE patient_id = ?", (pid,))]
+        events = 0
+        export_paths: List[str] = []
+        if sessions:
+            marks = ",".join("?" * len(sessions))
+            for sql in (
+                f"SELECT COUNT(*) FROM reps r JOIN exercise_sets s ON s.id = r.set_id WHERE s.session_id IN ({marks})",
+                f"SELECT COUNT(*) FROM partial_reps p JOIN exercise_sets s ON s.id = p.set_id WHERE s.session_id IN ({marks})",
+                f"SELECT COUNT(*) FROM form_events f JOIN exercise_sets s ON s.id = f.set_id WHERE s.session_id IN ({marks})",
+                f"SELECT COUNT(*) FROM control_events WHERE session_id IN ({marks})",
+            ):
+                events += self.conn.execute(sql, sessions).fetchone()[0]
+            export_paths = [r[0] for r in self.conn.execute(
+                f"SELECT path FROM exports WHERE session_id IN ({marks})", sessions)]
+        export_paths += [r[0] for r in self.conn.execute(
+            "SELECT path FROM review_exports WHERE patient_id = ?", (pid,))]
+        for table, columns in self._tables_naming_patients():
+            for column in columns:
+                self.conn.execute(f'DELETE FROM "{table}" WHERE "{column}" = ?', (pid,))
+        self.conn.execute("UPDATE patients SET label = NULL, notes = NULL, erased_at = ?, erased_by = ? WHERE id = ?",
+                          (self._now(), by, pid))
+        self.conn.commit()
+        self._gone = None
+        from src.media import files
+        files.at(self.media_dir).delete_prefix(f"{pid}/")
+        removed = 0
+        for path in export_paths:
+            try:
+                Path(path).unlink()
+                removed += 1
+            except FileNotFoundError:
+                continue
+        self.account_audit_add("patient_erased", by, pid)
+        return DeleteReport(patient_id=pid, sessions=len(sessions), events=events, export_files=removed)
+
+    def _tables_naming_patients(self) -> List[tuple]:
+        """[(table, columns that hold a patient code)] for every table but the audit ones, children before their
+        parents, so each delete leaves every foreign key satisfied."""
+        names = [r[0] for r in self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        refers: Dict[str, set] = {}
+        columns: Dict[str, set] = {}
+        for table in names:
+            keys = list(self.conn.execute(f'PRAGMA foreign_key_list("{table}")'))
+            refers[table] = {k[2] for k in keys if k[2] != table}
+            found = {k[3] for k in keys if k[2] == "patients"}
+            if any(c[1] == "patient_id" for c in self.conn.execute(f'PRAGMA table_info("{table}")')):
+                found.add("patient_id")
+            if found and table != "patients" and table not in AUDIT_TABLES:
+                columns[table] = found
+        order: List[str] = []
+
+        def visit(table: str, path: tuple = ()) -> None:          # parents first
+            if table in order or table in path:
+                return
+            for parent in sorted(refers.get(table, ())):
+                if parent in refers:
+                    visit(parent, path + (table,))
+            order.append(table)
+
+        for table in sorted(names):
+            visit(table)
+        return [(t, sorted(columns[t])) for t in reversed(order) if t in columns]
+
     def delete_patient(self, patient_id: str) -> DeleteReport:
-        """Remove the patient and everything tied to them, including export files (FR-017)."""
+        """Remove the patient and every row tied to them at once, the audit trail included (feature 001, FR-017).
+
+        Since spec 024 nothing in the app or the command line calls this: a patient is archived, and an admin may
+        then erase, which keeps the trail. It remains the plain cascade the schema promises, and the tests of
+        each feature's tables use it to prove their rows go with the patient."""
         current = self.get_patient(patient_id)
         if current is None:
             raise PatientNotFoundError(f"Patient '{patient_id}' not found")
@@ -2262,11 +2394,16 @@ class SessionStore:
         return row[0] if row else None
 
     def caseload_patients(self, therapist_id: int) -> List[str]:
-        return [r[0] for r in self.conn.execute("SELECT patient_id FROM caseloads WHERE therapist_id = ?", (therapist_id,))]
+        """The therapist's patients. An archived patient keeps their place (a restore puts them back) but is not
+        listed (spec 024)."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT c.patient_id FROM caseloads c JOIN patients p ON p.id = c.patient_id "
+            "WHERE c.therapist_id = ? AND p.archived_at IS NULL AND p.erased_at IS NULL", (therapist_id,))]
 
     def unassigned_patients(self) -> List[str]:
         return [r[0] for r in self.conn.execute(
-            "SELECT id FROM patients WHERE is_builtin = 0 AND id NOT IN (SELECT patient_id FROM caseloads)")]
+            "SELECT id FROM patients WHERE is_builtin = 0 AND archived_at IS NULL AND erased_at IS NULL "
+            "AND id NOT IN (SELECT patient_id FROM caseloads)")]
 
     @staticmethod
     def _invitation(row, now: str) -> Invitation:

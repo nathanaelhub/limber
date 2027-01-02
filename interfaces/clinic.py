@@ -623,10 +623,10 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
             pid = own_real_patient(store, ctx.request.path_params["patient_id"]).id
             if action == "details":
                 store.update_patient(pid, label=_text(body, "label") or "", notes=_text(body, "notes") or "")
-            elif action == "delete":
+            elif action == "archive":                       # spec 024: nothing is removed; an admin can restore
                 if (_text(body, "confirm") or "").strip() != pid:
                     return json_response({"error": f"Type {pid} exactly to confirm."}, 400)
-                store.delete_patient(pid)
+                store.archive_patient(pid, ctx.account.id)
                 return json_response({"redirect": f"{PREFIX}/patients"})
             elif action == "discharge":
                 store.discharge(pid, _day(body.get("on")), (_text(body, "reason") or "").strip() or None)
@@ -785,7 +785,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     clinic_route(pat + "/notes", add_note, "therapist", methods=("POST",), kind="api")
     clinic_route(pat + "/ai", ai_switch, "therapist", methods=("POST",), kind="api")
     clinic_route("/api/patients", register, "therapist", methods=("POST",), kind="api")
-    for suffix, action in (("details", "details"), ("delete", "delete"), ("discharge", "discharge"),
+    for suffix, action in (("details", "details"), ("archive", "archive"), ("discharge", "discharge"),
                            ("reactivate", "reactivate"), ("plans", "open-plan"), ("visits", "add-visit"),
                            ("program", "program"), ("program/exercise", "exercise-detail"),
                            ("program/add", "exercise-add"), ("program/remove", "exercise-remove"),
@@ -812,7 +812,7 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
         content = schedule_people_view.people(
             me, clinic_people.staff(store, me), clinic_people.patient_accounts(store, me),
             clinic_people.invites(store, me), clinic_people.therapists(store), clinic_people.patient_ids(store, me),
-            clock())
+            clock(), archived=clinic_people.archived(store, me))
         return html(schedule_people_view.page(me, ctx.classes, "people", "People", content))
 
     def people_history(ctx: Ctx) -> Response:
@@ -860,6 +860,21 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
     clinic_route("/api/people/invites/{invite_id:int}/revoke", people_revoke, "admin", methods=("POST",), kind="api")
     clinic_route("/api/people/accounts/{account_id:int}/status", people_status, "admin", methods=("POST",), kind="api")
     clinic_route("/api/people/reassign", people_reassign, "admin", methods=("POST",), kind="api")
+
+    def people_restore(ctx: Ctx) -> Response:
+        clinic_people.restore(ctx.store, ctx.account, ctx.request.path_params["patient_id"])
+        return ok()
+
+    def people_erase(ctx: Ctx) -> Response:
+        pid = ctx.request.path_params["patient_id"]
+        if (_text(_body(ctx), "confirm") or "").strip() != pid:
+            return json_response({"error": f"Type {pid} exactly to confirm."}, 400)
+        report = clinic_people.erase(ctx.store, ctx.account, pid)
+        return json_response({"ok": True, "notice": f"{report.patient_id} was erased: {report.sessions} sessions and "
+                              f"{report.export_files} export files removed. The record of who opened it is kept."})
+
+    clinic_route("/api/people/patients/{patient_id}/restore", people_restore, "admin", methods=("POST",), kind="api")
+    clinic_route("/api/people/patients/{patient_id}/erase", people_erase, "admin", methods=("POST",), kind="api")
 
     # ------------------------------------------------------------------ Dashboard, Sessions, Observation logs (slice 5a)
 

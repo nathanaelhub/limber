@@ -387,9 +387,10 @@ def details(patient: Patient, discharge, diary_on: bool, medications: List[str],
     label = form(f"{base}/details", field("Label", "label", patient.label or "", extra=' maxlength="60"',
                                           hint="A short reminder for staff. Do not use a name, email or birth date.")
                  + field("Notes", "notes", patient.notes or "", kind="textarea"), "Save", quiet=True)
-    delete = form(f"{base}/delete", field(f"Type {pid} to confirm", "confirm", "", extra=' autocomplete="off"'),
-                  f"Delete {pid} and every record", cls="stack danger-zone",
-                  confirm=f"Permanently delete {pid} and its {patient.session_count} sessions? This cannot be undone.")
+    archive = form(f"{base}/archive", field(f"Type {pid} to confirm", "confirm", "", extra=' autocomplete="off"'),
+                   f"Archive {pid}", cls="stack danger-zone",
+                   confirm=f"Archive {pid}? They disappear from every list and their app access ends. Nothing is "
+                           "removed, and an admin can restore them.")
     # Spec 024, Story 3: which staff member opened or changed this record, newest first. Read-only.
     if opened:
         seen = ('<p class="small dim">Every time a staff member opens or changes this record, newest first. '
@@ -402,8 +403,10 @@ def details(patient: Patient, discharge, diary_on: bool, medications: List[str],
         seen = '<p class="dim">Nobody has opened this record since the access record began.</p>'
     return (section(f"What {pid} can log", logs) + section("Home access", access) + section("Caseload status", status)
             + section("Label and notes", label) + section("Who has opened this record", seen)
-            + section(f"Delete {pid}", f'<p class="small dim">Removes the patient, their {patient.session_count} '
-                      'sessions, messages, files and logs. It cannot be undone.</p>' + delete))
+            + section(f"Archive {pid}", f'<p class="small dim">Hides {pid} from every list, page and count, and ends '
+                      f'their access to the app. Nothing is removed: their {patient.session_count} sessions, messages, '
+                      'files and logs are kept, and an admin can restore them in People. Only an admin can erase a '
+                      'record for good.</p>' + archive))
 
 
 def page(account: Account, classes: str, side_html: str, pane_html: str, title: str = "Patients") -> str:

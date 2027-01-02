@@ -334,6 +334,8 @@ def patient_sign_in(store: SessionStore, username: Optional[str], password: Opti
                     known: Optional[Set[int]] = None) -> str:
     """A browser sign-in to the portal from a patient account; the same limits as a staff password."""
     account = authenticate(store, username, password, client, limiter, roles=("patient",), known=known)
+    if store.get_patient(account.patient_id) is None:               # archived (spec 024): as if there were no account
+        raise AccessDenied(DENIED)
     if store.get_discharge(account.patient_id) is not None:
         store.portal_audit_add("login_failed", account.patient_id, client, "discharged")
         raise AccessDenied(DENIED)
