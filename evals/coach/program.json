@@ -1,0 +1,43 @@
+{
+  "patient": "P-900",
+  "program_name": "Knee Home Program",
+  "sessions_per_week": 3,
+  "exercises": [
+    {
+      "key": "knee_extension",
+      "name": "Knee Extension",
+      "detail": {
+        "sets": 3,
+        "reps": 12,
+        "hold_seconds": 5,
+        "frequency": "daily",
+        "note": "Pause at the top, then lower slowly."
+      },
+      "range_of_motion_target": 165,
+      "done_today": true
+    },
+    {
+      "key": "partial_squat",
+      "name": "Partial Squat",
+      "detail": {
+        "sets": 2,
+        "reps": 8,
+        "frequency": "per_week",
+        "days": 3
+      }
+    },
+    {
+      "key": "seated_hip_flexion",
+      "name": "Seated Hip Flexion"
+    },
+    {
+      "key": "hip_abduction",
+      "name": "Hip Abduction",
+      "detail": {
+        "reps": 15,
+        "frequency": "daily",
+        "note": "Hold the counter for balance."
+      }
+    }
+  ]
+}
