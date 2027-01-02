@@ -95,6 +95,10 @@ httpx>=0.28.0
 # cryptography - authenticated encryption (Fernet) for record backups
 cryptography>=42.0.0
 
+# segno - writes the QR code a phone scans to set up two-step sign-in (spec 024). Pure Python, no
+# dependencies. Justified under constitution Principle V: typing a 32-character key by hand is where people give up.
+segno>=1.6.0
+
 # -----------------------------------------------------------------------------
 # Development & Testing
 # -----------------------------------------------------------------------------

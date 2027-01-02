@@ -365,6 +365,12 @@ details.edit>form{padding:16px;border:1px solid var(--line);border-radius:var(--
 .field.w-wide{min-width:240px;flex:1}
 .danger-zone .btn{background:transparent;border-color:currentColor;color:var(--warning)}
 .big-code{font-size:var(--fs-figure);font-weight:800;letter-spacing:.08em}
+/* Two-step sign-in (spec 024): recovery codes one to a line, and the QR code on white whatever the theme. */
+.notice.column{flex-direction:column}
+.code-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,max-content);gap:6px 36px;font:700 18px/1.4 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em}
+.code-list li{white-space:nowrap}
+@media (max-width:480px){.code-list{grid-template-columns:max-content}}
+.qr{flex:none;background:#fff;border-radius:6px}
 .lines>li.top{align-items:flex-start}
 select.input[multiple]{height:auto;min-height:140px}
 .inline-form.wide{flex-basis:100%;flex-direction:column;align-items:stretch}

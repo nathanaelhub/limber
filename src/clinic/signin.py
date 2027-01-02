@@ -20,6 +20,7 @@ from src.ptlog.models import Account
 from src.ptlog.store import SessionStore
 
 COOKIE = "limber_staff"
+STEP_COOKIE = "limber_staff_step"     # between the password and the code (spec 024, Story 5): opens nothing
 PREFIX = "/therapist"
 NEEDS = ("public", "any", "therapist", "admin")
 LIFETIME_SECONDS = int(admin.SIGN_IN_LIFETIME.total_seconds())

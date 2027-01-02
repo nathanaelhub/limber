@@ -11,3 +11,6 @@ httpx>=0.28.0
 anthropic>=2.3.0
 libsql>=0.1.11
 boto3>=1.35.0
+# Two-step sign-in (spec 024): the key is stored encrypted, and set up with a QR code.
+cryptography>=42.0.0
+segno>=1.6.0

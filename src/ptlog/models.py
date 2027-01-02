@@ -547,6 +547,7 @@ class Account:
     status: str                      # active | disabled
     has_password: bool
     created_at: str
+    two_step: bool = False           # two-step sign-in is set up and confirmed (spec 024)
 
     @property
     def is_therapist(self) -> bool:

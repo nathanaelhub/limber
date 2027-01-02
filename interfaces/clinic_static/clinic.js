@@ -19,6 +19,11 @@
       location.assign(BASE + "/signin?next=" + encodeURIComponent(here) + (data.idle ? "&idle=1" : ""));
       throw new Error("signed out");
     }
+    if (response.status === 403 && data.two_step_setup) {       // the clinic requires two-step sign-in (spec 024)
+      // Not from the set-up page itself: the page's own once-a-minute check would reload it under the person.
+      if (location.pathname !== BASE + "/settings/two-step") location.assign(BASE + "/settings/two-step");
+      throw new Error(data.error || "Set up two-step sign-in to carry on.");
+    }
     if (!response.ok) throw Object.assign(new Error(data.error || "That did not work. Try again."), { data });
     return data;
   }
@@ -127,6 +132,29 @@
         button.disabled = false;
         form.elements.password.value = "";
         form.elements.password.focus();
+      }
+    });
+  }
+
+  // The second step at sign-in: the six digits from the authenticator app, or a recovery code (spec 024).
+  const codeForm = document.querySelector("form[data-signin-code]");
+  if (codeForm) {
+    const error = codeForm.querySelector("[data-error]");
+    codeForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      error.hidden = true;
+      const button = codeForm.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        const next = new URLSearchParams(location.search).get("next");
+        const data = await api("/api/login/code", { code: codeForm.elements.code.value.trim(), next: next || undefined });
+        location.assign(data.redirect);
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+        button.disabled = false;
+        codeForm.elements.code.value = "";
+        codeForm.elements.code.focus();
       }
     });
   }

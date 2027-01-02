@@ -2,6 +2,34 @@
 
 ---
 
+## Update 33 — 2027-01-01 — Two-Step Sign-In for Staff
+
+Feature spec: `specs/024-clinic-security/` (Story 5, FR-015 to FR-019). Uses the v20 upgrade from Update 30.
+
+- **A staff member turns it on in My settings → Two-step sign-in**: scan the QR code with an authenticator app
+  (or type the key), enter the six digits it shows, and keep the ten recovery codes, which are shown once.
+- **From then on, signing in asks for the password and then the code**, at the clinic sign-in page and through the
+  front page's Therapist door. The right password alone opens only the code page, for five minutes.
+- **The QR code belongs to one sign-in and lasts 15 minutes.** A key seen in another sign-in is never the one
+  that gets turned on, and turning two-step on signs the account out everywhere else.
+- **A code works once.** Five wrong codes wait as wrong passwords do. **Twenty wrong in a row switch six-digit
+  codes off for that account** until a recovery code signs in or an admin resets it. That many wrong codes after
+  a right password means someone else has the password.
+- **A recovery code signs in once** when the phone is not there. New ones can be made in My settings with a code.
+- **An admin can require it for all staff** (People → "Require two-step sign-in for all staff", off by default).
+  A staff member without it is then taken to set it up before anything else. Patients are not affected.
+- **A lost phone**: an admin resets a colleague in People (never themselves). With no other admin, run
+  `portal admin reset-two-step <username>` on the clinic computer. The person is signed out, signs in with the
+  password, and sets it up again.
+- **Recorded in People → History**: turned on or off, new recovery codes, a reset, a wrong code, codes switched off.
+- **How it is kept**: codes follow RFC 6238. The key is stored encrypted with a key made from the server key,
+  which is not in the database. Recovery codes are stored as keyed hashes.
+- **Two new packages**: `segno` (draws the QR code), and `cryptography` joins the hosted list. Run
+  `pip install -r requirements.txt` after updating.
+- **Switched off on the hosted demo.** Its sign-ins are shared, so anyone could turn it on and shut others out.
+
+---
+
 ## Update 32 — 2026-12-31 — Delete Is Now Archive, and Erase Keeps the Trail
 
 Feature spec: `specs/024-clinic-security/` (Story 4, FR-010 to FR-014). Uses the v20 upgrade from Update 30.

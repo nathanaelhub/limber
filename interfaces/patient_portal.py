@@ -694,7 +694,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
             except access.AccessDenied as denied:
                 return _json({"error": str(denied)}, 401)
         response = _json({"redirect": f"{therapist_url.rstrip('/')}/?pass={a_pass}"})
-        remember_device(response, request, who.id)
+        if not who.two_step:                    # with two-step on, the clinic app remembers it after the code
+            remember_device(response, request, who.id)
         return response
 
     # ------------------------------------------------------------------ invitations and settings (feature 016)

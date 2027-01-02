@@ -34,7 +34,10 @@ def test_every_route_declares_a_known_need(tmp_db, fake_clock):
 
 def test_only_the_sign_in_routes_health_and_files_are_public(tmp_db, fake_clock):
     public = {r.path for r in _app(tmp_db, fake_clock).state.registry if r.need == "public"}
+    # The code page and its action are the second step of signing in (spec 024, Story 5): they need the short
+    # second-step sign-in the password gave, not a staff sign-in.
     assert public == {"/therapist/", "/therapist/signin", "/therapist/api/login", "/therapist/api/health",
+                      "/therapist/signin/code", "/therapist/api/login/code",
                       "/therapist/static", "/therapist/static/vendor"}
 
 

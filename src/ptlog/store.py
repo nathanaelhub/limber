@@ -856,9 +856,10 @@ ALTER TABLE admin_audit_v20 RENAME TO admin_audit;
 ACCOUNT_EVENTS = ("account_created", "invite_created", "invite_used", "invite_revoked", "account_disabled",
                   "account_enabled", "patient_reassigned", "prefs_changed",
                   "patient_archived", "patient_restored", "patient_erased",
-                  "two_step_on", "two_step_off", "two_step_reset", "two_step_required", "two_step_optional")
+                  "two_step_on", "two_step_off", "two_step_reset", "two_step_required", "two_step_optional",
+                  "two_step_codes")
 SIGNIN_EVENTS = ("password_set", "password_cleared", "login_ok", "login_failed", "locked_out", "logout",
-                 "idle_signout", "second_step_ok", "second_step_failed")
+                 "idle_signout", "second_step_ok", "second_step_failed", "second_step_closed")
 
 # What an erase keeps (spec 024, FR-012): the trail of who did what, never clinical content.
 AUDIT_TABLES = ("portal_audit", "record_views", "assist_calls", "account_audit", "admin_audit")
@@ -2309,7 +2310,92 @@ class SessionStore:
     def _account(row) -> Account:
         return Account(id=row["id"], username=row["username"], display_name=row["display_name"], role=row["role"],
                        is_admin=bool(row["is_admin"]), patient_id=row["patient_id"], status=row["status"],
-                       has_password=row["password_hash"] is not None, created_at=row["created_at"])
+                       has_password=row["password_hash"] is not None, created_at=row["created_at"],
+                       two_step=row["totp_confirmed_at"] is not None)
+
+    # two-step sign-in (spec 024, Story 5). The rules live in src/portal/twostep.py and src/portal/admin.py; the key
+    # arrives here already encrypted, and recovery codes arrive as hashes.
+
+    def two_step_get(self, account_id: int) -> dict:
+        row = self.conn.execute("SELECT totp_secret, totp_confirmed_at, totp_last_step FROM accounts WHERE id = ?",
+                                (account_id,)).fetchone()
+        return ({"secret": row["totp_secret"], "confirmed_at": row["totp_confirmed_at"],
+                 "last_step": row["totp_last_step"]} if row else {"secret": None, "confirmed_at": None, "last_step": None})
+
+    def two_step_set_pending(self, account_id: int, sealed_secret: str) -> None:
+        self.conn.execute("UPDATE accounts SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = NULL "
+                          "WHERE id = ?", (sealed_secret, account_id))
+        self.conn.commit()
+
+    def two_step_confirm(self, account_id: int, step: int, sealed_secret: str) -> None:
+        """Two-step is on from here. `sealed_secret` is the key on its own, no longer tied to the set-up's sign-in."""
+        self.conn.execute("UPDATE accounts SET totp_secret = ?, totp_confirmed_at = ?, totp_last_step = ? WHERE id = ?",
+                          (sealed_secret, self._now(), int(step), account_id))
+        self.conn.commit()
+
+    def two_step_used(self, account_id: int, step: int) -> bool:
+        """This time step's code is used now: it and every earlier one are refused from here on. False when this
+        step, or a later one, was used first by another request, so a code is never accepted twice."""
+        cur = self.conn.execute("UPDATE accounts SET totp_last_step = ? WHERE id = ? AND "
+                                "(totp_last_step IS NULL OR totp_last_step < ?)", (int(step), account_id, int(step)))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def second_step_attempt(self, client: Optional[str], account_id: int) -> tuple:
+        """Count a code attempt as wrong before it is looked at: (its history row, wrong codes in a row with it).
+        Requests sent together each see the ones written before them, so a burst cannot outrun the cap."""
+        cur = self.conn.execute("INSERT INTO admin_audit (at, event, client, account_id) "
+                                "VALUES (?, 'second_step_failed', ?, ?)", (self._now(), client, account_id))
+        self.conn.commit()
+        return cur.lastrowid, self.second_step_failures(account_id)
+
+    def second_step_attempt_ok(self, row_id: int) -> None:
+        """The attempt was right after all: its provisional "wrong code" row goes. Nothing else is ever removed
+        from the sign-in history."""
+        self.conn.execute("DELETE FROM admin_audit WHERE id = ? AND event = 'second_step_failed'", (row_id,))
+        self.conn.commit()
+
+    def second_step_failures(self, account_id: int) -> int:
+        """Wrong codes in a row for this account: since its last sign-in with a code, and since two-step was last
+        turned on (spec 024, FR-015). Counted from the sign-in history, which is never pruned."""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM admin_audit WHERE account_id = ? AND event = 'second_step_failed' "
+            "AND id > COALESCE((SELECT MAX(id) FROM admin_audit WHERE account_id = ? AND event = 'second_step_ok'), 0) "
+            "AND at >= COALESCE((SELECT totp_confirmed_at FROM accounts WHERE id = ?), '')",
+            (account_id, account_id, account_id)).fetchone()[0]
+
+    def two_step_clear(self, account_id: int) -> None:
+        self.conn.execute("UPDATE accounts SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = NULL "
+                          "WHERE id = ?", (account_id,))
+        self.conn.execute("DELETE FROM recovery_codes WHERE account_id = ?", (account_id,))
+        self.conn.commit()
+
+    def recovery_codes_replace(self, account_id: int, hashes: List[str]) -> None:
+        self.conn.execute("DELETE FROM recovery_codes WHERE account_id = ?", (account_id,))
+        self.conn.executemany("INSERT INTO recovery_codes (account_id, code_hash) VALUES (?, ?)",
+                              [(account_id, h) for h in hashes])
+        self.conn.commit()
+
+    def recovery_code_use(self, account_id: int, code_hash: str) -> bool:
+        cur = self.conn.execute("UPDATE recovery_codes SET used_at = ? WHERE account_id = ? AND code_hash = ? "
+                                "AND used_at IS NULL", (self._now(), account_id, code_hash))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def recovery_codes_left(self, account_id: int) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM recovery_codes WHERE account_id = ? AND used_at IS NULL",
+                                 (account_id,)).fetchone()[0]
+
+    def end_other_sign_ins(self, account_id: int, keep_token_hash: str) -> None:
+        """Every staff sign-in of this account but one ends now (two-step was just turned on in that one)."""
+        self.conn.execute("DELETE FROM admin_signins WHERE account_id = ? AND token_hash != ?",
+                          (account_id, keep_token_hash))
+        self.conn.commit()
+
+    def end_sign_ins(self, account_id: int) -> None:
+        """Every staff sign-in of this account ends now (a two-step reset)."""
+        self._end_sign_ins(account_id)
+        self.conn.commit()
 
     def account_create(self, username: str, display_name: str, role: str, is_admin: bool,
                        patient_id: Optional[str], salt: Optional[str], password_hash: Optional[str]) -> Account:
