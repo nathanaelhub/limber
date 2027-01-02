@@ -133,11 +133,13 @@ opens nothing; a correct code does; the same code a second time does not; a reco
 2. **Given** two-step is on for an account, **When** they enter the right password (at the clinic sign-in page or
    the front page's Therapist door), **Then** they reach only the code page until they enter a valid code.
 3. **Given** five wrong codes, **Then** the code step waits as a wrong password does. A code already used is refused.
+   **Given** twenty wrong codes in a row for one account, **Then** six-digit codes are refused for it until a
+   recovery code signs in or two-step is reset.
 4. **Given** the clinic setting "Require two-step sign-in for staff" is on, **When** a staff member without it
    signs in, **Then** they are taken to set it up before anything else.
 5. **Given** a lost phone, **Then** a recovery code signs them in once; an admin can reset another person's
-   two-step in People; the installation's owner can reset their own from the command line on the clinic
-   computer. Every reset is recorded.
+   two-step in People, never their own; the installation's owner can reset their own from the command line on
+   the clinic computer. Every reset is recorded.
 
 ## Requirements *(mandatory)*
 
@@ -185,15 +187,22 @@ opens nothing; a correct code does; the same code a second time does not; a reco
 
 **Two-step sign-in (Story 5)**
 - **FR-015**: One-time codes follow RFC 6238: SHA-1, 30-second steps, 6 digits, the step before and after
-  accepted, and a step never accepted twice for one account.
+  accepted, and a step never accepted twice for one account, even by two requests at once. Wrong codes wait as
+  wrong passwords do, and twenty in a row switch six-digit codes off for the account until a recovery code signs
+  in or two-step is reset: the waits alone would leave someone who holds the password about eight guesses every
+  fifteen minutes for as long as they liked. Digits typed on any keyboard are read as 0 to 9.
 - **FR-016**: The key is stored encrypted (Fernet, with a key derived from the server key, which is kept outside
   the database). Recovery codes are stored as hashes and each works once.
 - **FR-017**: After the password, an account with two-step on holds only a five-minute "second step" sign-in that
   opens nothing but the code page. The Therapist door's pass leads there too.
 - **FR-018**: "Require two-step sign-in for staff" is a clinic setting an admin changes, off by default and off in
-  the demo. A staff member may turn two-step on for themselves whatever the setting says.
-- **FR-019**: Turning two-step on or off, a reset by an admin or from the command line, and a failed code are
-  recorded. Two-step is for staff accounts only.
+  the demo. A staff member may turn two-step on for themselves whatever the setting says. While it is required,
+  a staff member who has not set it up reaches the set-up page and nothing else of the clinic's: no other page,
+  no count of patients waiting, no live session. It protects an account from the moment that account sets it
+  up, so an admin should check in People that everyone has.
+- **FR-019**: Turning two-step on or off, new recovery codes, a reset by an admin or from the command line, a
+  failed code, and six-digit codes being switched off are recorded. An admin cannot reset their own two-step
+  from People: turning it off for oneself takes a code. Two-step is for staff accounts only.
 
 **One upgrade**
 - **FR-020**: Schema v20 holds all of it: the staff sign-in table rebuilt with `last_seen_at` and the

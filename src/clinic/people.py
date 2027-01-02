@@ -137,11 +137,13 @@ _ACCOUNT_EVENTS = {
     "two_step_on": "Two-step sign-in turned on", "two_step_off": "Two-step sign-in turned off",
     "two_step_reset": "Two-step sign-in reset", "two_step_required": "Two-step sign-in required for all staff",
     "two_step_optional": "Two-step sign-in no longer required",
+    "two_step_codes": "New recovery codes made",
 }
 _SIGNIN_EVENTS = {
     "login_ok": "Signed in", "login_failed": "Sign-in failed", "locked_out": "Locked out after failed sign-ins",
     "idle_signout": "Signed out after 30 minutes without activity",
     "second_step_ok": "Signed in with a code", "second_step_failed": "Wrong sign-in code",
+    "second_step_closed": "Six-digit codes switched off after 20 wrong in a row",
     "logout": "Signed out", "password_set": "Installation password set", "password_cleared": "Installation password cleared",
 }
 

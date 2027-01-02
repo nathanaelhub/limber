@@ -34,6 +34,12 @@ STAFF = ("admin", "therapist")
 SECOND_STEP_LIFETIME = timedelta(minutes=5)
 REQUIRED_SETTING = "staff_two_step_required"
 DENIED_CODE_MESSAGE = "That code did not work. Wait for the next one, or use a recovery code."
+# Six digits are a million codes, and three are right at any moment. The short waits alone would let someone who
+# holds the password try about eight every fifteen minutes for as long as they like, so wrong codes in a row are
+# capped for good: at twenty, a guesser has had six chances in a hundred thousand.
+MAX_WRONG_CODES = 20
+CLOSED_CODE_MESSAGE = ("Six-digit codes are switched off for this account, because too many wrong ones were entered. "
+                       "Use a recovery code, or ask an admin to reset two-step sign-in.")
 
 
 class SecondStepNeeded(PortalError):
@@ -280,22 +286,28 @@ def _code_ok(store: SessionStore, key: bytes, account_id: int, code, clock: Call
     step = twostep.matching_step(twostep.unseal(key, state["secret"]), code, clock(), state["last_step"])
     if step is None:
         return False
-    store.two_step_used(account_id, step)
-    return True
+    return store.two_step_used(account_id, step)        # False when another request used this step first
 
 
 def _checked_code(store: SessionStore, key: bytes, account: Account, code, client: str, limiter: LoginLimiter,
                   clock: Callable[[], datetime]) -> None:
     """Accept the code or raise. Wrong codes are limited per account like wrong passwords, wherever they are
-    entered, so nobody can try all million codes."""
+    entered, and after MAX_WRONG_CODES in a row six-digit codes stop for the account until a recovery code signs
+    in or two-step is reset, so nobody can try all million codes. A recovery code has 50 bits and is never closed."""
     limit_key = f"second:{account.id}"
     wait = limiter.retry_after(limit_key, store)
     if wait:
         store.admin_audit_add("locked_out", client, account.id)
         raise LockedOut(wait)
+    if not twostep.looks_like_recovery(code) and store.second_step_failures(account.id) >= MAX_WRONG_CODES:
+        limiter.failure(limit_key, store)                   # not looked at, not recorded again: it is closed
+        raise AccessDenied(CLOSED_CODE_MESSAGE)
     if not _code_ok(store, key, account.id, code, clock):
         limiter.failure(limit_key, store)
         store.admin_audit_add("second_step_failed", client, account.id)
+        if store.second_step_failures(account.id) == MAX_WRONG_CODES:
+            store.admin_audit_add("second_step_closed", client, account.id)
+            raise AccessDenied(CLOSED_CODE_MESSAGE)
         raise AccessDenied(DENIED_CODE_MESSAGE)
     limiter.success(limit_key, store)
 
@@ -330,6 +342,7 @@ def two_step_new_recovery_codes(store: SessionStore, key: bytes, account: Accoun
     if not account.two_step:
         raise twostep.TwoStepError("Two-step sign-in is not on.")
     _checked_code(store, key, account, code, client, limiter, clock)
+    store.account_audit_add("two_step_codes", account.id, f"{account.role}:{account.id}")
     return _fresh_recovery_codes(store, key, account.id)
 
 
@@ -341,6 +354,12 @@ def two_step_reset(store: SessionStore, actor: Optional[Account], account_id: in
     target = store.account_get(account_id)
     if target is None or target.role not in STAFF:
         raise twostep.TwoStepError("No staff account with that number.")
+    if actor is not None and actor.id == target.id:
+        # Turning it off for oneself takes a code. Without this, anyone at a signed-in admin's computer could
+        # drop that admin's second step and come back later with the password alone.
+        raise twostep.TwoStepError("You cannot reset two-step sign-in for yourself. Turn it off in My settings with "
+                                   "a code, or ask another admin. With a lost phone and no other admin, use a "
+                                   "recovery code, or the command line on the clinic computer.")
     store.two_step_clear(target.id)
     store.end_sign_ins(target.id)
     store.account_audit_add("two_step_reset", actor.id if actor else None, f"{target.role}:{target.id}")

@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import secrets
 import struct
+import unicodedata
 from datetime import datetime
 from typing import List, Optional
 from urllib.parse import quote
@@ -64,7 +65,11 @@ def step_of(now: datetime) -> int:
 
 
 def clean_code(code) -> str:
-    return "".join(ch for ch in code if ch.isdigit()) if isinstance(code, str) else ""
+    """The digits typed, as 0 to 9 whatever keyboard typed them (full-width, Arabic-Indic and the like). Anything
+    else is dropped, a superscript included."""
+    if not isinstance(code, str):
+        return ""
+    return "".join(str(unicodedata.decimal(ch)) for ch in code if ch.isdecimal())
 
 
 def matching_step(secret: str, code, now: datetime, last_step: Optional[int] = None) -> Optional[int]:
@@ -137,13 +142,18 @@ def setup_uri(secret: str, username: str, issuer: str = ISSUER) -> str:
     return f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}"
 
 
+def qr(text: str):
+    """The QR code itself (a segno object), with room for a quarter of it to be misread."""
+    import segno
+    return segno.make(text, error="m")
+
+
 def qr_data_url(text: str) -> str:
     """The QR code as an image address the page can show as it is (no markup is built from it)."""
     import io
-    import segno
     out = io.BytesIO()
-    segno.make(text, error="m").save(out, kind="svg", scale=5, border=4, dark="#000000", light="#ffffff",
-                                    xmldecl=False, nl=False)          # black on white with a full quiet zone
+    qr(text).save(out, kind="svg", scale=5, border=4, dark="#000000", light="#ffffff",
+                  xmldecl=False, nl=False)                            # black on white with a full quiet zone
     return "data:image/svg+xml;base64," + base64.b64encode(out.getvalue()).decode()
 
 

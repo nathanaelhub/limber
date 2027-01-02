@@ -1,7 +1,8 @@
 // Limber clinic forms (feature 019 slice 3a). Every form with data-api is posted as JSON to /therapist{data-api}:
 // text, dates and times as strings, numbers as numbers, a checkbox as true or false, a multiple select as a list.
 // A confirm text asks first. On success the page reloads, goes where the server says, or (data-result-once) shows
-// what the server hands back exactly once, such as a new access code. A form with a hidden "confirm" field asks
+// what the server hands back exactly once: one value ("show", a new access code) or several ("list", recovery
+// codes, one to a line). A form with a hidden "confirm" field asks
 // before saving text the privacy check flagged (021 N1), or before accepting a visit time that overlaps (021 N2).
 "use strict";
 
@@ -36,15 +37,29 @@
         const data = await window.limber.api(form.dataset.api, values(form));
         if (data.notice) window.alert(data.notice);
         if (data.redirect) { location.assign(data.redirect); return; }
-        if (form.hasAttribute("data-result-once") && data.show) {
+        if (form.hasAttribute("data-result-once") && (data.show || data.list)) {
           const box = form.querySelector("[data-result]");
           box.textContent = "";
           const p = document.createElement("p");
           p.textContent = data.note || "";
-          const code = document.createElement("p");
-          code.className = "code big-code";
-          code.textContent = data.show;
-          box.append(p, code);
+          box.append(p);
+          if (data.list) {
+            // Several values (recovery codes, spec 024): one to a line, so two are never read as one.
+            const list = document.createElement("ul");
+            list.className = "code-list";
+            data.list.forEach((item) => {
+              const li = document.createElement("li");
+              li.textContent = item;
+              list.append(li);
+            });
+            box.classList.add("column");
+            box.append(list);
+          } else {
+            const code = document.createElement("p");
+            code.className = "code big-code";
+            code.textContent = data.show;
+            box.append(code);
+          }
           box.hidden = false;
           button.hidden = true;
           form.classList.add("wide");

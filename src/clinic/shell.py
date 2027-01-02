@@ -136,7 +136,7 @@ def two_step(account: Account, classes: str, required: bool, qr: str = "", key_t
             '<p>Set it up here to carry on. It takes about a minute.</p></div></div>'
             if required and not account.two_step else "")
     if not account.two_step:
-        body = (must + '<ol class="lines plain-list">'
+        body = (must + '<ol class="lines">'
                 '<li><div class="stack tight"><p><span class="strong">1. Install an authenticator app</span> on your '
                 'phone if you have none: Google Authenticator, Microsoft Authenticator, 1Password and Authy all work.'
                 '</p></div></li>'

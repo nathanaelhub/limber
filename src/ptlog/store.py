@@ -856,9 +856,10 @@ ALTER TABLE admin_audit_v20 RENAME TO admin_audit;
 ACCOUNT_EVENTS = ("account_created", "invite_created", "invite_used", "invite_revoked", "account_disabled",
                   "account_enabled", "patient_reassigned", "prefs_changed",
                   "patient_archived", "patient_restored", "patient_erased",
-                  "two_step_on", "two_step_off", "two_step_reset", "two_step_required", "two_step_optional")
+                  "two_step_on", "two_step_off", "two_step_reset", "two_step_required", "two_step_optional",
+                  "two_step_codes")
 SIGNIN_EVENTS = ("password_set", "password_cleared", "login_ok", "login_failed", "locked_out", "logout",
-                 "idle_signout", "second_step_ok", "second_step_failed")
+                 "idle_signout", "second_step_ok", "second_step_failed", "second_step_closed")
 
 # What an erase keeps (spec 024, FR-012): the trail of who did what, never clinical content.
 AUDIT_TABLES = ("portal_audit", "record_views", "assist_calls", "account_audit", "admin_audit")
@@ -2331,10 +2332,22 @@ class SessionStore:
                           (self._now(), int(step), account_id))
         self.conn.commit()
 
-    def two_step_used(self, account_id: int, step: int) -> None:
-        """This time step's code has been used: it and every earlier one are refused from now on."""
-        self.conn.execute("UPDATE accounts SET totp_last_step = ? WHERE id = ?", (int(step), account_id))
+    def two_step_used(self, account_id: int, step: int) -> bool:
+        """This time step's code is used now: it and every earlier one are refused from here on. False when this
+        step, or a later one, was used first by another request, so a code is never accepted twice."""
+        cur = self.conn.execute("UPDATE accounts SET totp_last_step = ? WHERE id = ? AND "
+                                "(totp_last_step IS NULL OR totp_last_step < ?)", (int(step), account_id, int(step)))
         self.conn.commit()
+        return cur.rowcount > 0
+
+    def second_step_failures(self, account_id: int) -> int:
+        """Wrong codes in a row for this account: since its last sign-in with a code, and since two-step was last
+        turned on (spec 024, FR-015). Counted from the sign-in history, which is never pruned."""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM admin_audit WHERE account_id = ? AND event = 'second_step_failed' "
+            "AND id > COALESCE((SELECT MAX(id) FROM admin_audit WHERE account_id = ? AND event = 'second_step_ok'), 0) "
+            "AND at >= COALESCE((SELECT totp_confirmed_at FROM accounts WHERE id = ?), '')",
+            (account_id, account_id, account_id)).fetchone()[0]
 
     def two_step_clear(self, account_id: int) -> None:
         self.conn.execute("UPDATE accounts SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = NULL "

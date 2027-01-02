@@ -99,6 +99,22 @@ def test_the_qr_code_holds_the_standard_address():
     assert svg.startswith("<svg") and "script" not in svg.lower() and RFC_SECRET not in svg
 
 
+def test_a_camera_reads_the_set_up_code_back_as_the_same_address(tmp_path):
+    """Read back with both of OpenCV's QR readers at three sizes. A reader that sees nothing has missed (the older
+    one misses about one valid code in 300, this one among them at two sizes). A reader that sees anything other
+    than the address would be our fault."""
+    cv2 = pytest.importorskip("cv2")
+    uri = twostep.setup_uri("IGBDACDP5B5FNLK2NTG7SHC7PGKPRETD", "therapist")
+    readers = [cv2.QRCodeDetector()] + ([cv2.QRCodeDetectorAruco()] if hasattr(cv2, "QRCodeDetectorAruco") else [])
+    seen = []
+    for scale in (3, 5, 8):
+        picture = tmp_path / f"qr{scale}.png"
+        twostep.qr(uri).save(str(picture), kind="png", scale=scale, border=4, dark="#000000", light="#ffffff")
+        image = cv2.imread(str(picture))
+        seen += [reader.detectAndDecode(image)[0] for reader in readers]
+    assert uri in seen and set(seen) <= {uri, ""}
+
+
 # ---- the flows, on the record (FR-015 to FR-019) ----------------------------------------------------------------
 
 from src.portal import access, accounts, admin  # noqa: E402
@@ -330,7 +346,8 @@ def _set_up(c, db, clock, username="therapist"):
     r = c.post("/therapist/api/me/two-step/confirm", json={"code": _app_code(db, clock, username)}, headers=H)
     assert r.status_code == 200, r.text
     clock.advance(31)
-    return r.json()["show"].split()
+    assert "show" not in r.json() and "not shown again" in r.json()["note"]
+    return r.json()["list"]
 
 
 def test_setting_it_up_in_my_settings(tmp_db, fake_clock):
@@ -419,7 +436,9 @@ def test_a_recovery_code_signs_in_and_the_page_counts_them_down(tmp_db, fake_clo
         assert "9 of 10 recovery codes left" in c.get("/therapist/settings/two-step").text
         fresh = c.post("/therapist/api/me/two-step/recovery", json={"code": _app_code(tmp_db, fake_clock, "therapist")},
                        headers=H)
-        assert fresh.status_code == 200 and len(fresh.json()["show"].split()) == 10
+        assert fresh.status_code == 200 and len(fresh.json()["list"]) == 10
+        assert "data.list.forEach" in c.get("/therapist/static/forms.js").text        # one code to a line on the page
+        assert ".code-list li{white-space:nowrap}" in c.get("/therapist/static/limber.css").text
         assert "10 of 10 recovery codes left" in c.get("/therapist/settings/two-step").text
 
 
@@ -515,3 +534,191 @@ def test_the_requirement_also_closes_the_live_session_socket(tmp_db, fake_clock)
         with c.websocket_connect("/therapist/ws/live", headers=H) as ws:      # set up: it opens again
             ws.send_text(start)
             assert ws.receive_json()["type"] == "state"
+
+
+# ---- found in review before the pull request ---------------------------------------------------------------------
+
+def _pending(s, clock, limiter, username="theo"):
+    with pytest.raises(admin.SecondStepNeeded) as needed:
+        admin.sign_in(s, PASSWORD, "c", limiter, clock=clock, username=username)
+    return needed.value.token
+
+
+def _wrong_code(s, account_id, clock):
+    """Six digits that are not one of the three codes accepted now."""
+    good = {_now_code(s, account_id, clock, offset) for offset in (-1, 0, 1)}
+    return next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
+
+
+def _wrong_codes(s, clock, limiter, account_id, count, expect=None):
+    for _ in range(count):
+        clock.set(clock() + timedelta(minutes=16))            # spaced out, so the short waits never start
+        with pytest.raises(access.AccessDenied, match=expect):
+            admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _wrong_code(s, account_id, clock), "c",
+                                       limiter, clock)
+
+
+@pytest.mark.parametrize("digits", ["０１２３４５６７８９", "٠١٢٣٤٥٦٧٨٩", "०१२३४५६७८९"])
+def test_a_code_typed_with_another_keyboards_digits_is_read(digits):
+    """Full-width, Arabic-Indic and Devanagari digits are the same six numbers. They used to stop the server."""
+    secret, now = twostep.new_secret(), datetime(2026, 5, 4, 9, 0, tzinfo=timezone.utc)
+    step = twostep.step_of(now)
+    typed = "".join(digits[int(ch)] for ch in twostep.code_at(secret, step))
+    assert twostep.matching_step(secret, typed, now) == step
+    wrong = "".join(digits[(int(ch) + 1) % 10] for ch in twostep.code_at(secret, step))
+    assert twostep.matching_step(secret, wrong, now) in (None, step - 1, step + 1)      # read, and (almost surely) refused
+    assert twostep.clean_code("12345²") == "12345"                                       # a superscript is no digit
+
+
+def test_other_digits_at_the_code_page_are_a_wrong_code_not_a_server_error(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+        c.post("/therapist/api/logout", json={}, headers=H)
+        c.post("/therapist/api/login", json={"username": "therapist", "password": "correct horse battery"}, headers=H)
+        right = _app_code(tmp_db, fake_clock, "therapist")
+        wrong = "".join("０１２３４５６７８９"[(int(ch) + 1) % 10] for ch in right)
+        assert c.post("/therapist/api/login/code", json={"code": wrong}, headers=H).status_code == 401
+        full_width = "".join("０１２３４５６７８９"[int(ch)] for ch in right)
+        assert c.post("/therapist/api/login/code", json={"code": full_width}, headers=H).status_code == 200
+
+
+def test_a_code_is_accepted_once_even_when_two_requests_read_the_record_together(world, monkeypatch):
+    """Both requests read "last step used" before either writes. The record itself must refuse the second."""
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    code, before = _now_code(s, theo.id, clock), s.two_step_get(theo.id)
+    monkeypatch.setattr(s, "two_step_get", lambda account_id: dict(before))      # every read is the early one
+    assert admin._code_ok(s, KEY, theo.id, code, clock) is True
+    assert admin._code_ok(s, KEY, theo.id, code, clock) is False
+    assert admin._code_ok(s, KEY, theo.id, _now_code(s, theo.id, clock, -1), clock) is False     # nor an earlier step
+
+
+def test_nineteen_wrong_codes_in_a_row_leave_the_right_one_working(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    _wrong_codes(s, clock, limiter, theo.id, 19, expect="did not work")
+    assert s.second_step_failures(theo.id) == 19
+    clock.set(clock() + timedelta(minutes=16))
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert s.second_step_failures(theo.id) == 0                                  # a right code starts the count again
+    assert "second_step_closed" not in [e["event"] for e in s.admin_audit_list()]
+
+
+def test_twenty_wrong_codes_in_a_row_switch_six_digit_codes_off(world):
+    """Someone who holds the password could otherwise keep guessing: about eight tries every fifteen minutes."""
+    s, clock, limiter, boss, theo, kim = world
+    theo, recovery = _turn_on(s, clock, theo)
+    _wrong_codes(s, clock, limiter, theo.id, 19, expect="did not work")
+    _wrong_codes(s, clock, limiter, theo.id, 1, expect="switched off")           # the twentieth says so
+    clock.set(clock() + timedelta(minutes=16))
+    with pytest.raises(access.AccessDenied, match="switched off"):               # now the right code is refused too
+        admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _now_code(s, theo.id, clock), "c", limiter, clock)
+    with pytest.raises(access.AccessDenied, match="switched off"):               # in My settings as well
+        admin.two_step_new_recovery_codes(s, KEY, theo, _now_code(s, theo.id, clock), "c", limiter, clock)
+    events = [e["event"] for e in s.admin_audit_list()]
+    assert events.count("second_step_failed") == 20 and events.count("second_step_closed") == 1
+    from src.clinic import people
+    assert admin.MAX_WRONG_CODES == 20 and "20 wrong" in people._SIGNIN_EVENTS["second_step_closed"]
+    clock.set(clock() + timedelta(minutes=16))
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter), recovery[0], "c", limiter, clock)
+    clock.set(clock() + timedelta(seconds=31))                                   # a recovery code still signs in,
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _now_code(s, theo.id, clock), "c", limiter, clock)
+
+
+def test_a_reset_and_a_new_set_up_start_the_count_again(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    _wrong_codes(s, clock, limiter, theo.id, 20)
+    admin.two_step_reset(s, boss, theo.id)
+    clock.set(clock() + timedelta(minutes=1))
+    theo, _ = _turn_on(s, clock, s.account_get(theo.id))                         # a new key on a new phone
+    assert s.second_step_failures(theo.id) == 0
+    assert admin.complete_second_step(s, KEY, _pending(s, clock, limiter), _now_code(s, theo.id, clock), "c", limiter, clock)
+
+
+def test_an_admin_cannot_reset_their_own_two_step_without_a_code(world):
+    """Turning it off for yourself takes a code. A reset of yourself from a signed-in computer would skip that."""
+    s, clock, limiter, boss, theo, kim = world
+    boss, _ = _turn_on(s, clock, boss)
+    with pytest.raises(twostep.TwoStepError, match="yourself"):
+        admin.two_step_reset(s, boss, boss.id)
+    assert s.account_get(boss.id).two_step is True
+    admin.two_step_reset(s, None, boss.id)                                       # the clinic computer's command line may
+    assert s.account_get(boss.id).two_step is False
+
+
+def test_the_people_page_refuses_an_admin_resetting_themselves(tmp_db, fake_clock):
+    made = seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        _set_up(c, tmp_db, fake_clock)
+        r = c.post(f"/therapist/api/people/accounts/{made['therapist'].id}/two-step/reset", json={}, headers=H)
+        assert r.status_code == 400 and "yourself" in r.json()["error"]
+        assert "Two-step sign-in</dt><dd>On" in c.get("/therapist/settings").text
+
+
+def test_new_recovery_codes_are_recorded(world):
+    s, clock, limiter, boss, theo, kim = world
+    theo, _ = _turn_on(s, clock, theo)
+    admin.two_step_new_recovery_codes(s, KEY, theo, _now_code(s, theo.id, clock), "c", limiter, clock)
+    assert s.account_audit_list(1)[0] == {"at": s._now(), "event": "two_step_codes", "actor": theo.id,
+                                          "subject": f"therapist:{theo.id}"}
+
+
+def test_before_set_up_the_required_page_shows_no_inbox_count(tmp_db, fake_clock, monkeypatch):
+    """"Before anything else" includes how many patients are waiting."""
+    from src.clinic import inbox
+    monkeypatch.setattr(inbox, "needs_you", lambda store: [1, 2, 3])
+    seed(tmp_db, fake_clock)
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        assert "data-count>3<" in c.get("/therapist/settings/two-step").text      # not required: the usual top bar
+        assert c.post("/therapist/api/people/two-step-required", json={"required": True}, headers=H).status_code == 200
+        page = c.get("/therapist/settings/two-step").text
+        assert "Your clinic requires two-step sign-in" in page
+        assert "data-count" not in page and "data-badge" not in page
+        assert c.get("/therapist/api/needs").status_code == 403
+
+
+def test_the_front_door_remembers_the_device_only_after_the_code(tmp_db):
+    from starlette.testclient import TestClient
+    from interfaces.patient_portal import create_app
+    origin, clock = "http://testserver", FixedClock(T0)
+    with SessionStore(tmp_db, clock=clock).open() as s:
+        boss = admin.set_password(s, PASSWORD)
+        _turn_on(s, clock, boss)
+    app = create_app(db_path=tmp_db, key=KEY, allowed_origins=[origin], therapist_url="http://therapist.test:8501",
+                     clock=clock)
+    with TestClient(app, base_url=origin) as c:
+        door = c.post("/api/admin/login", json={"password": PASSWORD}, headers={"Origin": origin})
+        assert door.status_code == 200 and "?pass=" in door.json()["redirect"]
+        assert not any(h.startswith("limber_known=") for h in door.headers.get_list("set-cookie"))
+
+
+def test_at_the_code_page_twenty_wrong_codes_switch_six_digit_codes_off(tmp_db, fake_clock):
+    seed(tmp_db, fake_clock)
+    password = {"username": "therapist", "password": "correct horse battery"}
+    with client(tmp_db, fake_clock) as c:
+        sign_in(c)
+        recovery = _set_up(c, tmp_db, fake_clock)
+        c.post("/therapist/api/logout", json={}, headers=H)
+        for n in range(20):
+            fake_clock.advance(16 * 60)                                            # spaced out: no short wait starts
+            assert c.post("/therapist/api/login", json=password, headers=H).json()["second_step"] is True
+            good = {_app_code(tmp_db, fake_clock, "therapist", offset) for offset in (-1, 0, 1)}
+            wrong = next(x for x in ("000000", "111111", "222222", "333333") if x not in good)
+            r = c.post("/therapist/api/login/code", json={"code": wrong}, headers=H)
+            assert r.status_code == 401 and ("switched off" in r.json()["error"]) == (n == 19), n
+        fake_clock.advance(16 * 60)
+        c.post("/therapist/api/login", json=password, headers=H)
+        right = c.post("/therapist/api/login/code", json={"code": _app_code(tmp_db, fake_clock, "therapist")}, headers=H)
+        assert right.status_code == 401 and "Use a recovery code" in right.json()["error"]
+        assert c.get("/therapist/dashboard", follow_redirects=False).status_code == 303          # still not signed in
+        fake_clock.advance(16 * 60)
+        c.post("/therapist/api/login", json=password, headers=H)
+        assert c.post("/therapist/api/login/code", json={"code": recovery[0]}, headers=H).status_code == 200
+        history = c.get("/therapist/people/history?kind=signins").text
+        assert "Six-digit codes switched off after 20 wrong in a row" in history
+        assert "New recovery codes made" not in history

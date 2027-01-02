@@ -179,8 +179,9 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                 status = signin.require(account, need)
                 if status:
                     return refuse(status, kind, request, account, classes, idle=idle)
-                if need != "public" and path not in two_step_open and admin.must_set_up_two_step(store, account):
-                    # The clinic requires two-step sign-in and this person has not set it up: that first.
+                # The clinic requires two-step sign-in and this person has not set it up (spec 024, FR-018).
+                forced = need != "public" and admin.must_set_up_two_step(store, account)
+                if forced and path not in two_step_open:
                     if kind == "api":
                         return json_response({"error": "Set up two-step sign-in to carry on. Your clinic requires it.",
                                               "two_step_setup": True}, 403)
@@ -188,8 +189,8 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                                             headers={"Cache-Control": "no-store"})
                 ptaccounts.restrict(store, account)          # always: no handler sees an unrestricted store
                 badge = None
-                if kind == "page" and account is not None and account.role == "therapist":
-                    badge = shell.BADGE.set(len(clinic_inbox.needs_you(store)))
+                if kind == "page" and account is not None and account.role == "therapist" and not forced:
+                    badge = shell.BADGE.set(len(clinic_inbox.needs_you(store)))   # not before set-up: it is a count of patients
                 try:
                     response = handler(Ctx(request, store, account, classes, body))
                     if opens is not None and account is not None and response.status_code < 400:
@@ -355,8 +356,9 @@ def create_app(db_path: Optional[Path] = None, key: Optional[bytes] = None,
                                    key_text=twostep.spaced(setup["secret"])))
 
     def _codes_shown(codes: List[str], first: str) -> Response:
-        return json_response({"show": "  ".join(codes), "note": first + " Keep these ten recovery codes somewhere "
-                              "safe, not on your phone. Each one signs you in once. They are not shown again."})
+        return json_response({"list": codes, "note": first + " Keep these ten recovery codes somewhere safe, not on "
+                              "your phone: print them or write them down. Each one signs you in once. They are "
+                              "not shown again."})
 
     def two_step_confirm(ctx: Ctx) -> Response:
         codes = admin.two_step_confirm(ctx.store, key, ctx.account, _body(ctx).get("code"), clock)
